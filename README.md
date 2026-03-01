@@ -1,5 +1,3 @@
-Vemirix
-
 Vemirix is an AI-powered security analysis platform for Python repositories.
 
 It helps development teams identify, prioritize, and remediate security risks with minimal noise and maximum clarity.
