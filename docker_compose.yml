@@ -1,0 +1,5 @@
+# Local development stack (Docker Compose).
+#
+# Purpose:
+# - Starts required services for dev (API, Postgres, Redis, workers).
+# - Provides consistent environment across machines.

@@ -1,0 +1,5 @@
+# Git ignore rules for Vemirix backend.
+#
+# Purpose:
+# - Prevent committing secrets, local envs, build artifacts, logs, IDE files, and caches.
+# - Keep the repo clean and secure.

@@ -1,0 +1,5 @@
+# Python project configuration for Vemirix backend.
+#
+# Purpose:
+# - Defines dependencies, packaging metadata, and tooling config (formatters/linters/tests).
+# - Single source of truth for Python tooling setup.
