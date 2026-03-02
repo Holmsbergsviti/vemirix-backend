@@ -270,4 +270,4 @@ Done when:
 ---
 
 ## 7) Change Log
-- v1 created: (date)
+- v1 created: (02.03.2026)
