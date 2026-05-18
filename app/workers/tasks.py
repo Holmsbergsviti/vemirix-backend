@@ -1,7 +1,205 @@
 """
-Worker tasks definitions.
+Worker tasks.
 
 Purpose:
-- Defines asynchronous tasks (run_scan_job, generate_report, cleanup artifacts).
-- These tasks run outside the API process in isolated worker containers.
+- run_scan: the main scan pipeline task executed by ARQ workers.
+  clone → secrets/deps/sast → normalize → AI engine → store findings → generate PDF → update job.
 """
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from app.ai.engine import AIEngine
+from app.core.config import settings
+from app.core.logging import get_logger
+from app.db.base import new_uuid
+from app.db.session import AsyncSessionLocal
+from app.models.finding import Finding
+from app.models.repo import Repo
+from app.models.scan_job import ScanJob, ScanStatus
+from app.models.user import GitHubIdentity
+from app.scanners.normalize import CanonicalFinding, normalize
+from app.scanners.python.deps import DepsScanner
+from app.scanners.python.sast import SASTScanner
+from app.scanners.python.secrets import SecretsScanner
+from app.services.ai_usage_service import record_usage
+from app.services.report_service import build_report_context, get_scan_with_findings, render_pdf
+from app.services.storage_service import upload_pdf
+
+logger = get_logger(__name__)
+
+
+async def _clone_repo(clone_url: str, target_dir: Path, commit_hash: str | None = None) -> str:
+    """Clone the repo and return the HEAD commit hash."""
+    import asyncio
+    import subprocess
+
+    proc = await asyncio.create_subprocess_exec(
+        "git", "clone", "--depth=1", clone_url, str(target_dir),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    _, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(f"git clone failed: {stderr.decode()[:500]}")
+
+    # Get commit hash
+    proc2 = await asyncio.create_subprocess_exec(
+        "git", "-C", str(target_dir), "rev-parse", "HEAD",
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    stdout, _ = await proc2.communicate()
+    return stdout.decode().strip()
+
+
+async def run_scan(ctx: dict, scan_job_id: str) -> None:
+    """Main scan pipeline. Executed by the ARQ worker."""
+    async with AsyncSessionLocal() as db:
+        job = await db.scalar(
+            select(ScanJob)
+            .where(ScanJob.id == scan_job_id)
+            .options(selectinload(ScanJob.repo))
+        )
+        if not job:
+            logger.error("Scan job not found", job_id=scan_job_id)
+            return
+        if job.status == ScanStatus.CANCELLED:
+            logger.info("Scan was cancelled before start", job_id=scan_job_id)
+            return
+
+        repo: Repo = job.repo
+        job.status = ScanStatus.RUNNING
+        job.started_at = datetime.now(UTC)
+        await db.commit()
+
+        clone_dir: Path | None = None
+        try:
+            # Get GitHub access token for this workspace
+            # Find any member's github identity token (workspace owner preferred)
+            from app.models.workspace import WorkspaceMember
+            members = await db.execute(
+                select(WorkspaceMember).where(WorkspaceMember.workspace_id == repo.workspace_id)
+            )
+            access_token = None
+            for member in members.scalars():
+                identity = await db.scalar(
+                    select(GitHubIdentity).where(GitHubIdentity.user_id == member.user_id)
+                )
+                if identity:
+                    access_token = identity.access_token
+                    break
+
+            if not access_token:
+                raise RuntimeError("No GitHub access token found for workspace.")
+
+            from app.services.github_service import GitHubService
+            gh = GitHubService()
+            clone_url = await gh.get_clone_url(access_token, repo.owner, repo.name)
+
+            # Clone to sandbox
+            clone_dir = Path(tempfile.mkdtemp(prefix="vemirix-", dir=settings.clone_base_dir))
+            commit_hash = await _clone_repo(clone_url, clone_dir)
+            job.commit_hash = commit_hash
+            await db.commit()
+            logger.info("Repo cloned", job_id=scan_job_id, commit=commit_hash)
+
+            # Run all scanners
+            raw_findings = []
+            for scanner_cls in [SecretsScanner, DepsScanner, SASTScanner]:
+                try:
+                    scanner = scanner_cls(clone_dir)
+                    raw_findings.extend(scanner.scan())
+                    logger.info("Scanner complete", scanner=scanner_cls.name, count=len(raw_findings))
+                except Exception as e:
+                    logger.warning("Scanner failed", scanner=scanner_cls.name, error=str(e))
+
+            # Normalize
+            canonical: list[CanonicalFinding] = normalize(raw_findings)
+            logger.info("Findings normalized", count=len(canonical))
+
+            # AI reasoning
+            engine = AIEngine()
+            analysis = await engine.run(canonical, repo_name=repo.full_name)
+
+            # Store findings in DB
+            for cf in canonical:
+                expl = analysis.explanations.get(cf.fingerprint)
+                finding = Finding(
+                    id=new_uuid(),
+                    scan_job_id=job.id,
+                    category=cf.category,
+                    severity=cf.severity,
+                    confidence=cf.confidence,
+                    title=cf.title,
+                    description=cf.description,
+                    file_path=cf.file_path,
+                    line_start=cf.line_start,
+                    line_end=cf.line_end,
+                    evidence=cf.evidence,
+                    remediation=cf.remediation,
+                    cve_id=cf.cve_id,
+                    cvss_score=cf.cvss_score,
+                    fingerprint=cf.fingerprint,
+                    ai_explanation=expl.why_it_matters if expl else None,
+                    ai_fix_step=expl.developer_context if expl else None,
+                )
+                db.add(finding)
+
+            # Record AI usage
+            for u in analysis.usage:
+                await record_usage(
+                    db=db,
+                    workspace_id=repo.workspace_id,
+                    task_name=u.task_name,
+                    provider=u.provider,
+                    model_profile=u.model_profile,
+                    model_name=u.model_profile,
+                    prompt_tokens=u.prompt_tokens,
+                    completion_tokens=u.completion_tokens,
+                    scan_job_id=job.id,
+                )
+
+            # Update job with results
+            bd = analysis.breakdown
+            job.risk_score = bd.score
+            job.findings_count = len(canonical)
+            job.critical_count = bd.critical_count
+            job.high_count = bd.high_count
+            if analysis.executive_summary:
+                job.executive_summary = analysis.executive_summary.model_dump_json()
+            if analysis.fix_plan:
+                job.fix_plan = analysis.fix_plan.model_dump_json()
+            await db.commit()
+
+            # Generate PDF and upload to storage
+            try:
+                full_job = await get_scan_with_findings(db, job.id)
+                context = build_report_context(full_job)
+                pdf_bytes = render_pdf(context)
+
+                storage_key = await upload_pdf(job.id, pdf_bytes)
+                job.pdf_path = storage_key
+                logger.info("PDF stored", key=storage_key)
+            except Exception as e:
+                logger.error("PDF generation failed", job_id=scan_job_id, error=str(e))
+
+            job.status = ScanStatus.SUCCEEDED
+            job.finished_at = datetime.now(UTC)
+            await db.commit()
+            logger.info("Scan completed", job_id=scan_job_id, risk_score=job.risk_score)
+
+        except Exception as e:
+            logger.error("Scan failed", job_id=scan_job_id, error=str(e))
+            job.status = ScanStatus.FAILED
+            job.finished_at = datetime.now(UTC)
+            job.error_message = str(e)[:1000]
+            await db.commit()
+        finally:
+            if clone_dir and clone_dir.exists():
+                shutil.rmtree(clone_dir, ignore_errors=True)

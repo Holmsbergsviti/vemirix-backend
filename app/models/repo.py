@@ -5,3 +5,49 @@ Purpose:
 - Represents a GitHub repo connected to a workspace/org.
 - Stores metadata needed for scans (provider IDs, owner/name, privacy flag).
 """
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, TimestampMixin, new_uuid
+
+if TYPE_CHECKING:
+    from app.models.scan_job import ScanJob
+    from app.models.workspace import Workspace
+
+
+class Repo(Base, TimestampMixin):
+    __tablename__ = "repos"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "github_repo_id", name="uq_workspace_repo"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+    # GitHub metadata
+    github_repo_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    owner: Mapped[str] = mapped_column(String(200), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(400), nullable=False)
+    is_private: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    default_branch: Mapped[str] = mapped_column(String(200), default="main", nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    clone_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    last_scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    workspace: Mapped[Workspace] = relationship("Workspace", back_populates="repos")
+    scan_jobs: Mapped[list[ScanJob]] = relationship(
+        "ScanJob", back_populates="repo", cascade="all, delete-orphan"
+    )
+
+    def __repr__(self) -> str:
+        return f"<Repo id={self.id} full_name={self.full_name}>"

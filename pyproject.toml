@@ -1,5 +1,96 @@
-# Python project configuration for Vemirix backend.
-#
-# Purpose:
-# - Defines dependencies, packaging metadata, and tooling config (formatters/linters/tests).
-# - Single source of truth for Python tooling setup.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vemirix"
+version = "0.1.0"
+description = "AI-driven repository security analysis platform"
+requires-python = ">=3.11"
+dependencies = [
+    # Web framework
+    "fastapi>=0.111.0",
+    "uvicorn[standard]>=0.29.0",
+    "python-multipart>=0.0.9",
+
+    # Database
+    "sqlalchemy>=2.0.30",
+    "alembic>=1.13.1",
+    "asyncpg>=0.29.0",
+
+    # Config + validation
+    "pydantic>=2.7.1",
+    "pydantic-settings>=2.3.0",
+
+    # Auth
+    "python-jose[cryptography]>=3.3.0",
+    "passlib[bcrypt]>=1.7.4",
+
+    # HTTP client
+    "httpx>=0.27.0",
+
+    # Job queue
+    "redis>=5.0.4",
+    "arq>=0.25.0",
+
+    # AI providers
+    "openai>=1.30.0",
+    "anthropic>=0.28.0",
+
+    # PDF generation
+    "weasyprint>=62.3",
+    "jinja2>=3.1.4",
+
+    # Logging
+    "structlog>=24.1.0",
+
+    # Security scanners
+    "bandit>=1.7.8",
+    "pip-audit>=2.7.3",
+
+    # Git
+    "gitpython>=3.1.43",
+
+    # Utilities
+    "python-dotenv>=1.0.1",
+    "tenacity>=8.3.0",
+    # Object storage (PDF reports)
+    "boto3>=1.34.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.7",
+    "pytest-httpx>=0.30.0",
+    "httpx>=0.27.0",
+    "ruff>=0.4.7",
+    "mypy>=1.10.0",
+    "black>=24.4.2",
+    "factory-boy>=3.3.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+select = ["E", "F", "I", "N", "W", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]

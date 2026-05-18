@@ -2,6 +2,128 @@
 Scan job endpoints.
 
 Purpose:
-- Create scan jobs, get scan status, list findings, download PDF reports.
-- Provides the main product workflow: select repo → scan → results.
+- Create scan jobs, get status, list findings, download PDF reports.
 """
+from __future__ import annotations
+
+from fastapi import APIRouter
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from app.api.deps import CurrentUser, DBDep
+from app.core.errors import NotFoundError, ScanError
+from app.services.scan_service import cancel_scan, create_scan_job, get_scan_job, list_findings
+
+router = APIRouter(prefix="/scans", tags=["scans"])
+
+
+class CreateScanRequest(BaseModel):
+    repo_id: str
+    mode: str = "safe"
+
+
+class ScanJobOut(BaseModel):
+    id: str
+    repo_id: str
+    status: str
+    mode: str
+    risk_score: int | None
+    findings_count: int
+    critical_count: int
+    high_count: int
+    commit_hash: str | None
+    branch: str | None
+    started_at: str | None
+    finished_at: str | None
+    error_message: str | None
+    created_at: str
+
+
+class FindingOut(BaseModel):
+    id: str
+    category: str
+    severity: str
+    confidence: float
+    title: str
+    description: str
+    file_path: str | None
+    line_start: int | None
+    line_end: int | None
+    evidence: str | None
+    remediation: str | None
+    cve_id: str | None
+    cvss_score: float | None
+    ai_explanation: str | None
+    ai_fix_step: str | None
+    fingerprint: str
+
+
+def _job_out(j) -> ScanJobOut:
+    return ScanJobOut(
+        id=j.id, repo_id=j.repo_id, status=j.status, mode=j.mode,
+        risk_score=j.risk_score, findings_count=j.findings_count,
+        critical_count=j.critical_count, high_count=j.high_count,
+        commit_hash=j.commit_hash, branch=j.branch,
+        started_at=j.started_at.isoformat() if j.started_at else None,
+        finished_at=j.finished_at.isoformat() if j.finished_at else None,
+        error_message=j.error_message,
+        created_at=j.created_at.isoformat(),
+    )
+
+
+@router.post("", response_model=ScanJobOut, status_code=202)
+async def create_scan(body: CreateScanRequest, current_user: CurrentUser, db: DBDep):
+    job = await create_scan_job(db, body.repo_id, current_user.id, body.mode)
+    return _job_out(job)
+
+
+@router.get("/{scan_id}", response_model=ScanJobOut)
+async def get_scan(scan_id: str, current_user: CurrentUser, db: DBDep):
+    job = await get_scan_job(db, scan_id, current_user.id)
+    return _job_out(job)
+
+
+@router.post("/{scan_id}/cancel", response_model=ScanJobOut)
+async def cancel_scan_job(scan_id: str, current_user: CurrentUser, db: DBDep):
+    job = await cancel_scan(db, scan_id, current_user.id)
+    return _job_out(job)
+
+
+@router.get("/{scan_id}/findings", response_model=list[FindingOut])
+async def get_findings(scan_id: str, current_user: CurrentUser, db: DBDep):
+    findings = await list_findings(db, scan_id, current_user.id)
+    return [
+        FindingOut(
+            id=f.id, category=f.category, severity=f.severity, confidence=f.confidence,
+            title=f.title, description=f.description, file_path=f.file_path,
+            line_start=f.line_start, line_end=f.line_end, evidence=f.evidence,
+            remediation=f.remediation, cve_id=f.cve_id, cvss_score=f.cvss_score,
+            ai_explanation=f.ai_explanation, ai_fix_step=f.ai_fix_step, fingerprint=f.fingerprint,
+        )
+        for f in findings
+    ]
+
+
+@router.get("/{scan_id}/report")
+async def download_report(scan_id: str, current_user: CurrentUser, db: DBDep):
+    from fastapi.responses import RedirectResponse
+    from app.services.storage_service import get_pdf_download_url, is_s3_backend
+
+    job = await get_scan_job(db, scan_id, current_user.id)
+    if not job.pdf_path:
+        raise NotFoundError("PDF report is not yet available for this scan.")
+
+    if is_s3_backend():
+        # Return a short-lived presigned URL
+        url = await get_pdf_download_url(job.pdf_path)
+        return RedirectResponse(url=url, status_code=302)
+
+    # Local storage: serve the file directly
+    import os
+    if not os.path.exists(job.pdf_path):
+        raise ScanError("PDF file not found on disk.")
+    return FileResponse(
+        path=job.pdf_path,
+        media_type="application/pdf",
+        filename=f"vemirix-report-{scan_id[:8]}.pdf",
+    )

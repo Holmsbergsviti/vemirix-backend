@@ -1,18 +1,63 @@
-# Container image definition for Vemirix backend.
+# ── Vemirix Backend — Production Dockerfile ───────────────────────────────────
 #
-# Purpose:
-# - Builds a reproducible runtime for the API/worker.
-# - Used in dev (compose) and later in production deploys.
+# Single image, two run modes controlled by WORKER_MODE env var:
+#   WORKER_MODE=false (default) → uvicorn API server
+#   WORKER_MODE=true            → ARQ background worker
+#
+# Build:   docker build -t vemirix-backend .
+# API:     docker run -e WORKER_MODE=false vemirix-backend
+# Worker:  docker run -e WORKER_MODE=true  vemirix-backend
 
-FROM python:3.12-slim
+FROM python:3.12-slim AS base
+
+# System dependencies for WeasyPrint (PDF) + git (repo cloning)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        # WeasyPrint rendering
+        libpango-1.0-0 \
+        libpangocairo-1.0-0 \
+        libpangoft2-1.0-0 \
+        libgdk-pixbuf-2.0-0 \
+        libcairo2 \
+        libffi8 \
+        # Fonts for PDF
+        fonts-liberation \
+        fonts-dejavu-core \
+        # Repo cloning
+        git \
+        # Build tools (needed for some Python packages)
+        gcc \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Non-root user for security
+RUN groupadd --gid 1001 vemirix && \
+    useradd --uid 1001 --gid vemirix --shell /bin/bash --create-home vemirix
 
 WORKDIR /app
 
-# Copy pyproject if it exists (won't error if present)
-COPY pyproject.toml /app/pyproject.toml
+# ── Dependencies layer (cached unless pyproject.toml changes) ─────────────────
+FROM base AS deps
 
-# Basic tools (optional but useful)
-RUN pip install --upgrade pip
+COPY pyproject.toml ./
+RUN pip install --upgrade pip --no-cache-dir && \
+    pip install --no-cache-dir -e "."
 
-# Default command so container runs without requiring app code yet
-CMD ["python", "-c", "print('Vemirix backend container is ready. Add app code later.')"]
+# ── Final image ───────────────────────────────────────────────────────────────
+FROM deps AS final
+
+# Copy application source
+COPY --chown=vemirix:vemirix . .
+
+# Create clone sandbox dir with correct ownership
+RUN mkdir -p /tmp/vemirix-clones && chown vemirix:vemirix /tmp/vemirix-clones
+
+USER vemirix
+
+EXPOSE 8000
+
+# Entrypoint: switch between API and worker based on WORKER_MODE
+ENV WORKER_MODE=false
+COPY --chown=vemirix:vemirix docker-entrypoint.sh /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh
+
+ENTRYPOINT ["/docker-entrypoint.sh"]

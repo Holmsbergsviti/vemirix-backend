@@ -1,7 +1,538 @@
-<!--
-PDF report HTML template.
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Vemirix Security Report — {{ repo_name }}</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Syne:wght@400;600;700;800&display=swap');
 
-Purpose:
-- Defines the structure of the security report (summary, risk score, findings, fix plan).
-- Rendered with data from the scan results and converted to PDF.
--->
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --black: #080A0F;
+    --deep: #0D111A;
+    --panel: #111620;
+    --border: rgba(255,255,255,0.08);
+    --text: #C8D0E0;
+    --muted: #5A6478;
+    --accent: #00E5C3;
+    --accent2: #FF4D6A;
+    --accent3: #7B61FF;
+    --warn: #F5A623;
+    --white: #EEF2FF;
+    --font-head: 'Syne', sans-serif;
+    --font-mono: 'DM Mono', monospace;
+  }
+
+  body {
+    background: var(--black);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.6;
+    padding: 40px 48px;
+  }
+
+  /* ── Header ── */
+  .report-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    padding-bottom: 24px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 32px;
+  }
+
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-head);
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--white);
+  }
+
+  .logo-mark {
+    width: 28px; height: 28px;
+    background: var(--accent);
+    border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px;
+    color: var(--black);
+    font-weight: 600;
+  }
+
+  .report-meta {
+    text-align: right;
+    font-size: 10px;
+    color: var(--muted);
+    line-height: 1.8;
+  }
+
+  .report-meta strong { color: var(--text); }
+
+  /* ── Risk Score Box ── */
+  .risk-box {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    padding: 24px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 28px;
+  }
+
+  .risk-circle {
+    width: 72px; height: 72px;
+    border-radius: 50%;
+    border: 3px solid var(--warn);
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+
+  {% if risk_score >= 80 %}.risk-circle { border-color: var(--accent2); }{% endif %}
+  {% if risk_score < 40 %}.risk-circle { border-color: var(--accent); }{% endif %}
+
+  .risk-num {
+    font-family: var(--font-head);
+    font-size: 26px;
+    font-weight: 800;
+    color: var(--warn);
+  }
+
+  {% if risk_score >= 80 %}.risk-num { color: var(--accent2); }{% endif %}
+  {% if risk_score < 40 %}.risk-num { color: var(--accent); }{% endif %}
+
+  .risk-info h2 {
+    font-family: var(--font-head);
+    font-size: 20px;
+    font-weight: 800;
+    color: var(--white);
+    margin-bottom: 6px;
+  }
+
+  .risk-info p { color: var(--muted); font-size: 11px; }
+
+  .severity-pills {
+    display: flex;
+    gap: 10px;
+    margin-left: auto;
+  }
+
+  .sev-pill {
+    padding: 6px 14px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.05em;
+    text-align: center;
+  }
+  .sev-pill .num { font-family: var(--font-head); font-size: 18px; font-weight: 800; display: block; }
+  .sev-crit { background: rgba(255,77,106,0.12); color: var(--accent2); }
+  .sev-high { background: rgba(245,166,35,0.12); color: var(--warn); }
+  .sev-med  { background: rgba(123,97,255,0.12); color: var(--accent3); }
+  .sev-low  { background: rgba(200,208,224,0.08); color: var(--muted); }
+
+  /* ── Section headings ── */
+  .section-label {
+    font-size: 9px;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 8px;
+  }
+
+  .section-title {
+    font-family: var(--font-head);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--white);
+    margin-bottom: 16px;
+  }
+
+  /* ── Executive Summary ── */
+  .exec-summary {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin-bottom: 32px;
+  }
+
+  .exec-summary p { color: var(--text); font-size: 11px; line-height: 1.8; margin-bottom: 12px; }
+
+  .exec-list { padding-left: 16px; }
+  .exec-list li { color: var(--text); font-size: 11px; line-height: 1.9; }
+  .exec-list li::marker { color: var(--accent); }
+
+  /* ── Findings table ── */
+  .findings-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 32px;
+  }
+
+  .findings-table th {
+    text-align: left;
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+
+  .findings-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    vertical-align: top;
+  }
+
+  .findings-table tr:hover td { background: rgba(255,255,255,0.01); }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .badge-critical { background: rgba(255,77,106,0.15); color: var(--accent2); }
+  .badge-high     { background: rgba(245,166,35,0.15); color: var(--warn); }
+  .badge-medium   { background: rgba(123,97,255,0.15); color: var(--accent3); }
+  .badge-low      { background: rgba(200,208,224,0.08); color: var(--muted); }
+  .badge-info     { background: rgba(200,208,224,0.04); color: var(--muted); }
+
+  .file-ref { color: var(--muted); font-size: 10px; font-style: italic; }
+
+  /* ── Finding detail card ── */
+  .finding-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    margin-bottom: 14px;
+    page-break-inside: avoid;
+  }
+
+  .finding-card-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+
+  .finding-title {
+    font-family: var(--font-head);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--white);
+    flex: 1;
+  }
+
+  .finding-location { font-size: 10px; color: var(--muted); margin-bottom: 8px; }
+  .finding-desc { font-size: 11px; color: var(--text); line-height: 1.7; margin-bottom: 8px; }
+
+  .ai-block {
+    background: rgba(0,229,195,0.04);
+    border-left: 3px solid var(--accent);
+    border-radius: 0 6px 6px 0;
+    padding: 10px 14px;
+    margin-top: 10px;
+    font-size: 11px;
+    color: var(--text);
+    line-height: 1.7;
+  }
+
+  .ai-block .ai-label {
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 4px;
+  }
+
+  .evidence-block {
+    background: rgba(255,255,255,0.02);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 10px;
+    color: var(--muted);
+    margin-top: 8px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  .remediation-block {
+    background: rgba(123,97,255,0.05);
+    border-left: 3px solid var(--accent3);
+    border-radius: 0 6px 6px 0;
+    padding: 10px 14px;
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--text);
+  }
+
+  .remediation-block .rem-label {
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent3);
+    margin-bottom: 4px;
+  }
+
+  /* ── Fix Plan ── */
+  .fix-step {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 12px;
+    page-break-inside: avoid;
+    display: flex;
+    gap: 16px;
+  }
+
+  .step-num {
+    font-family: var(--font-head);
+    font-size: 28px;
+    font-weight: 800;
+    color: rgba(255,255,255,0.06);
+    line-height: 1;
+    flex-shrink: 0;
+    width: 32px;
+  }
+
+  .step-content { flex: 1; }
+
+  .step-title {
+    font-family: var(--font-head);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--white);
+    margin-bottom: 6px;
+  }
+
+  .step-action { font-size: 11px; color: var(--text); line-height: 1.7; margin-bottom: 6px; }
+
+  .step-verify {
+    font-size: 10px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+    margin-top: 6px;
+  }
+
+  .step-verify span { color: var(--accent); }
+
+  .priority-tag {
+    display: inline-block;
+    font-size: 9px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .priority-immediate { background: rgba(255,77,106,0.15); color: var(--accent2); }
+  .priority-short_term { background: rgba(245,166,35,0.15); color: var(--warn); }
+  .priority-long_term { background: rgba(123,97,255,0.15); color: var(--accent3); }
+
+  /* ── Footer ── */
+  .report-footer {
+    margin-top: 48px;
+    padding-top: 20px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    font-size: 9px;
+    color: var(--muted);
+  }
+
+  .page-break { page-break-after: always; }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<div class="report-header">
+  <div class="logo">
+    <div class="logo-mark">V</div>
+    Vemirix
+  </div>
+  <div class="report-meta">
+    <strong>Security Report</strong><br>
+    Repository: {{ repo_name }}<br>
+    {% if commit_hash %}Commit: {{ commit_hash[:8] }} ({{ branch }})<br>{% endif %}
+    {% if finished_at %}Generated: {{ finished_at.strftime('%Y-%m-%d %H:%M UTC') }}<br>{% endif %}
+    Report ID: {{ scan_id[:8] }}
+  </div>
+</div>
+
+<!-- Risk Score -->
+<div class="risk-box">
+  <div class="risk-circle">
+    <span class="risk-num">{{ risk_score }}</span>
+  </div>
+  <div class="risk-info">
+    <h2>{{ risk_label }} Risk</h2>
+    <p>{{ findings_count }} findings across {{ repo_name }}</p>
+  </div>
+  <div class="severity-pills">
+    <div class="sev-pill sev-crit">
+      <span class="num">{{ critical_count }}</span>
+      Critical
+    </div>
+    <div class="sev-pill sev-high">
+      <span class="num">{{ high_count }}</span>
+      High
+    </div>
+    <div class="sev-pill sev-med">
+      <span class="num">{{ medium_count }}</span>
+      Medium
+    </div>
+    <div class="sev-pill sev-low">
+      <span class="num">{{ low_count }}</span>
+      Low
+    </div>
+  </div>
+</div>
+
+<!-- Executive Summary -->
+{% if executive_summary %}
+<div class="section-label">Executive Summary</div>
+<div class="section-title">Security Posture Overview</div>
+<div class="exec-summary">
+  <p>{{ executive_summary.overview }}</p>
+  {% if executive_summary.top_risks %}
+  <p><strong style="color:var(--white)">Top Risks</strong></p>
+  <ul class="exec-list">
+    {% for risk in executive_summary.top_risks %}
+    <li>{{ risk }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if executive_summary.immediate_actions %}
+  <p style="margin-top:12px"><strong style="color:var(--white)">Immediate Actions Required</strong></p>
+  <ul class="exec-list">
+    {% for action in executive_summary.immediate_actions %}
+    <li>{{ action }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endif %}
+
+<!-- Findings Summary Table -->
+<div class="section-label">Findings</div>
+<div class="section-title">{{ findings_count }} Security Issues Detected</div>
+
+<table class="findings-table">
+  <thead>
+    <tr>
+      <th style="width:80px">Severity</th>
+      <th>Finding</th>
+      <th>Category</th>
+      <th>Location</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for f in findings %}
+    <tr>
+      <td><span class="badge badge-{{ f.severity }}">{{ f.severity }}</span></td>
+      <td style="color:var(--white)">{{ f.title }}</td>
+      <td style="color:var(--muted)">{{ f.category }}</td>
+      <td class="file-ref">
+        {{ f.file_path or '—' }}{% if f.line_start %}:{{ f.line_start }}{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<div class="page-break"></div>
+
+<!-- Detailed Findings -->
+<div class="section-label">Detailed Analysis</div>
+<div class="section-title">Finding Details</div>
+
+{% for f in findings %}
+<div class="finding-card">
+  <div class="finding-card-header">
+    <span class="badge badge-{{ f.severity }}">{{ f.severity }}</span>
+    <div class="finding-title">{{ f.title }}</div>
+    {% if f.cve_id %}
+    <span class="badge badge-high" style="font-size:9px">{{ f.cve_id }}</span>
+    {% endif %}
+  </div>
+
+  {% if f.file_path %}
+  <div class="finding-location">
+    📄 {{ f.file_path }}{% if f.line_start %} · line {{ f.line_start }}{% if f.line_end and f.line_end != f.line_start %}–{{ f.line_end }}{% endif %}{% endif %}
+    &nbsp;·&nbsp; Category: {{ f.category }}
+    &nbsp;·&nbsp; Confidence: {{ (f.confidence * 100)|int }}%
+  </div>
+  {% endif %}
+
+  <div class="finding-desc">{{ f.description }}</div>
+
+  {% if f.evidence %}
+  <div class="evidence-block">{{ f.evidence }}</div>
+  {% endif %}
+
+  {% if f.ai_explanation %}
+  <div class="ai-block">
+    <div class="ai-label">AI Analysis</div>
+    {{ f.ai_explanation }}
+  </div>
+  {% endif %}
+
+  {% if f.remediation %}
+  <div class="remediation-block">
+    <div class="rem-label">Remediation</div>
+    {{ f.remediation }}
+  </div>
+  {% endif %}
+</div>
+{% endfor %}
+
+<!-- Fix Plan -->
+{% if fix_plan %}
+<div class="page-break"></div>
+<div class="section-label">Remediation Plan</div>
+<div class="section-title">Ordered Fix Steps</div>
+
+{% if fix_plan.summary %}
+<p style="color:var(--muted); margin-bottom:20px; font-size:11px;">{{ fix_plan.summary }}</p>
+{% endif %}
+
+{% for step in fix_plan.steps %}
+<div class="fix-step">
+  <div class="step-num">{{ "%02d"|format(step.order) }}</div>
+  <div class="step-content">
+    <div class="step-title">
+      {{ step.title }}
+      <span class="priority-tag priority-{{ step.priority }}">{{ step.priority.replace('_', ' ') }}</span>
+    </div>
+    <div class="step-action">{{ step.action }}</div>
+    <div class="step-verify"><span>✓ Verify:</span> {{ step.verification }}</div>
+  </div>
+</div>
+{% endfor %}
+{% endif %}
+
+<!-- Footer -->
+<div class="report-footer">
+  <span>Vemirix Security Report · {{ repo_name }}</span>
+  <span>Generated by Vemirix AI Security Platform · vemirix.io</span>
+</div>
+
+</body>
+</html>

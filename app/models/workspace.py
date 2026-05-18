@@ -5,3 +5,79 @@ Purpose:
 - Represents personal workspaces and orgs.
 - Stores membership/roles and ownership structure for permissions and billing later.
 """
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from sqlalchemy import Boolean, Enum, ForeignKey, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, TimestampMixin, new_uuid
+
+if TYPE_CHECKING:
+    from app.models.repo import Repo
+    from app.models.user import User
+
+
+class WorkspaceType(str):
+    PERSONAL = "personal"
+    ORG = "org"
+
+
+class MemberRole(str):
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
+
+
+class Workspace(Base, TimestampMixin):
+    """A personal workspace or organization that owns repos and scans."""
+
+    __tablename__ = "workspaces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    slug: Mapped[str] = mapped_column(String(200), unique=True, nullable=False, index=True)
+    type: Mapped[str] = mapped_column(
+        Enum("personal", "org", name="workspace_type"),
+        nullable=False,
+        default="personal",
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    # GitHub installation token (for org GitHub App connections, v2)
+    github_installation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    github_org_login: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    members: Mapped[list[WorkspaceMember]] = relationship(
+        "WorkspaceMember", back_populates="workspace", cascade="all, delete-orphan"
+    )
+    repos: Mapped[list[Repo]] = relationship(
+        "Repo", back_populates="workspace", cascade="all, delete-orphan"
+    )
+
+    def __repr__(self) -> str:
+        return f"<Workspace id={self.id} slug={self.slug} type={self.type}>"
+
+
+class WorkspaceMember(Base, TimestampMixin):
+    """Join table: User ↔ Workspace with a role."""
+
+    __tablename__ = "workspace_members"
+    __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(
+        Enum("owner", "admin", "member", name="member_role"),
+        nullable=False,
+        default="member",
+    )
+
+    workspace: Mapped[Workspace] = relationship("Workspace", back_populates="members")
+    user: Mapped[User] = relationship("User", back_populates="workspace_memberships")

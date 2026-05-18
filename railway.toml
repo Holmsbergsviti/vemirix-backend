@@ -1,0 +1,29 @@
+# railway.toml — Vemirix Railway deployment configuration
+#
+# Railway deployment: https://railway.app
+#
+# This project deploys as TWO services from the same repo:
+#   1. api    — FastAPI server  (WORKER_MODE=false)
+#   2. worker — ARQ background  (WORKER_MODE=true)
+#
+# In the Railway dashboard:
+#   - Create a new project and add a PostgreSQL plugin → set DATABASE_URL
+#   - Add a Redis plugin → set REDIS_URL
+#   - Deploy this repo twice as two services; set WORKER_MODE accordingly
+#   - Set all other env vars from .env.example in each service's Variables tab
+#
+# Alternatively, use the Railway CLI:
+#   railway up
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
+
+# Railway injects $PORT automatically. The entrypoint script reads it.
+# Set WORKER_MODE=true in the worker service variables.
