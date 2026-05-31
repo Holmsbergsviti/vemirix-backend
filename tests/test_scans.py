@@ -57,7 +57,7 @@ async def test_create_scan_success(client: AsyncClient, auth_headers, test_works
     db_session.add(repo)
     await db_session.commit()
 
-    with patch("app.services.scan_service.enqueue_scan", new_callable=AsyncMock) as mock_enqueue:
+    with patch("app.workers.queue.enqueue_scan", new_callable=AsyncMock) as mock_enqueue:
         resp = await client.post(
             "/api/v1/scans",
             json={"repo_id": repo.id, "mode": "safe"},
@@ -65,7 +65,7 @@ async def test_create_scan_success(client: AsyncClient, auth_headers, test_works
         )
         assert resp.status_code == 202, resp.text
         data = resp.json()
-        assert data["status"] == "pending"
+        assert data["status"] == "queued"
         assert data["repo_id"] == repo.id
         mock_enqueue.assert_awaited_once()
 
@@ -92,7 +92,7 @@ async def test_get_scan_found(client: AsyncClient, auth_headers, test_workspace,
     await db_session.flush()
 
     job = ScanJob(
-        id=new_uuid(), repo_id=repo.id, status="pending", mode="safe",
+        id=new_uuid(), repo_id=repo.id, status="queued", mode="safe",
         findings_count=0, critical_count=0, high_count=0, medium_count=0, low_count=0,
     )
     db_session.add(job)
@@ -101,7 +101,7 @@ async def test_get_scan_found(client: AsyncClient, auth_headers, test_workspace,
     resp = await client.get(f"/api/v1/scans/{job.id}", headers=auth_headers)
     assert resp.status_code == 200
     assert resp.json()["id"] == job.id
-    assert resp.json()["status"] == "pending"
+    assert resp.json()["status"] == "queued"
 
 
 @pytest.mark.asyncio
@@ -119,7 +119,7 @@ async def test_list_findings_empty(client: AsyncClient, auth_headers, test_works
     await db_session.flush()
 
     job = ScanJob(
-        id=new_uuid(), repo_id=repo.id, status="completed", mode="safe",
+        id=new_uuid(), repo_id=repo.id, status="succeeded", mode="safe",
         findings_count=0, critical_count=0, high_count=0, medium_count=0, low_count=0,
     )
     db_session.add(job)

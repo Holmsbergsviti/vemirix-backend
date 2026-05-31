@@ -88,7 +88,6 @@ async def test_workspace(db_session: AsyncSession, test_user: User) -> Workspace
         id=ws_id,
         name="Test Workspace",
         slug=f"test-ws-{ws_id[:6]}",
-        owner_id=test_user.id,
     )
     db_session.add(ws)
     member = WorkspaceMember(workspace_id=ws_id, user_id=test_user.id, role="owner")
@@ -106,5 +105,5 @@ async def auth_headers(client: AsyncClient, test_user: User) -> dict[str, str]:
         json={"email": test_user.email, "password": "TestPass1!"},
     )
     assert resp.status_code == 200, resp.text
-    token = resp.json()["access_token"]
+    token = resp.json()["tokens"]["access_token"]
     return {"Authorization": f"Bearer {token}"}

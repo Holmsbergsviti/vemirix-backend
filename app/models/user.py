@@ -7,7 +7,7 @@ Purpose:
 """
 from __future__ import annotations
 
-from sqlalchemy import Boolean, String, Text
+from sqlalchemy import Boolean, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, new_uuid
@@ -44,7 +44,7 @@ class GitHubIdentity(Base, TimestampMixin):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     user_id: Mapped[str] = mapped_column(
-        String(36), nullable=False, index=True
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     github_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     github_login: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -62,7 +62,7 @@ class PasswordIdentity(Base, TimestampMixin):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     user_id: Mapped[str] = mapped_column(
-        String(36), nullable=False, unique=True, index=True
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
     )
     hashed_password: Mapped[str] = mapped_column(String(256), nullable=False)
 

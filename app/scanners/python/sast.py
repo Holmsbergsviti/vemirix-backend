@@ -90,7 +90,7 @@ class SASTScanner(ScannerBase):
 
             findings.append(RawFinding(
                 scanner=self.name,
-                raw_severity=severity,
+                severity=severity,
                 category=category,
                 title=f"{test_name} ({test_id})",
                 description=text,

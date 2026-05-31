@@ -69,6 +69,9 @@ class ScanJob(Base, TimestampMixin):
     findings_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     critical_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     high_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    medium_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    low_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    info_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     # AI outputs (stored as JSON text)
     executive_summary: Mapped[str | None] = mapped_column(Text, nullable=True)

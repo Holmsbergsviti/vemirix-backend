@@ -7,7 +7,7 @@ Purpose:
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,5 +123,5 @@ async def cancel_scan(db: AsyncSession, job_id: str, user_id: str) -> ScanJob:
     if job.status not in (ScanStatus.QUEUED, ScanStatus.RUNNING):
         raise ForbiddenError(f"Cannot cancel a scan in '{job.status}' state.")
     job.status = ScanStatus.CANCELLED
-    job.finished_at = datetime.now(UTC)
+    job.finished_at = datetime.now(timezone.utc)
     return job

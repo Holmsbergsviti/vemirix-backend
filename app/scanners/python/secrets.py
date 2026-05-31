@@ -96,7 +96,7 @@ class SecretsScanner(ScannerBase):
                         )
                         findings.append(RawFinding(
                             scanner=self.name,
-                            raw_severity=severity,
+                            severity=severity,
                             category="secrets",
                             title=f"{name} detected",
                             description=(
@@ -120,7 +120,7 @@ class SecretsScanner(ScannerBase):
                     masked = line.strip().replace(value, value[:4] + "****REDACTED****")
                     findings.append(RawFinding(
                         scanner=self.name,
-                        raw_severity="medium",
+                        severity="medium",
                         category="secrets",
                         title=label,
                         description=(

@@ -20,12 +20,13 @@ class RawFinding:
 
     # Classification
     scanner: str           # e.g. "secrets", "deps", "sast"
-    raw_severity: str      # scanner-native severity string
+    severity: str          # scanner-native severity string (normalized on ingest)
     category: str          # maps to FindingCategory constants
+    confidence: float = 0.8
 
     # Content
-    title: str
-    description: str
+    title: str = ""
+    description: str = ""
 
     # Location
     file_path: str | None = None

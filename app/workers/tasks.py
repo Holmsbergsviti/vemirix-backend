@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import select
@@ -75,7 +75,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
 
         repo: Repo = job.repo
         job.status = ScanStatus.RUNNING
-        job.started_at = datetime.now(UTC)
+        job.started_at = datetime.now(timezone.utc)
         await db.commit()
 
         clone_dir: Path | None = None
@@ -190,14 +190,14 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                 logger.error("PDF generation failed", job_id=scan_job_id, error=str(e))
 
             job.status = ScanStatus.SUCCEEDED
-            job.finished_at = datetime.now(UTC)
+            job.finished_at = datetime.now(timezone.utc)
             await db.commit()
             logger.info("Scan completed", job_id=scan_job_id, risk_score=job.risk_score)
 
         except Exception as e:
             logger.error("Scan failed", job_id=scan_job_id, error=str(e))
             job.status = ScanStatus.FAILED
-            job.finished_at = datetime.now(UTC)
+            job.finished_at = datetime.now(timezone.utc)
             job.error_message = str(e)[:1000]
             await db.commit()
         finally:

@@ -52,7 +52,7 @@ def _map_confidence(raw: str | None) -> float:
 # Patterns that look like actual secret values
 _SECRET_PATTERNS = [
     re.compile(r"(ghp_[A-Za-z0-9]{36})", re.IGNORECASE),
-    re.compile(r"(sk-[A-Za-z0-9]{20,})", re.IGNORECASE),
+    re.compile(r"(sk-[A-Za-z0-9]{4,})", re.IGNORECASE),
     re.compile(r"(AKIA[0-9A-Z]{16})", re.IGNORECASE),
     re.compile(r"((?:[A-Za-z0-9+/]{32,}={0,2}))"),  # base64-ish values
 ]
@@ -73,19 +73,20 @@ def _mask_evidence(evidence: str | None, category: str) -> str | None:
 class CanonicalFinding:
     """Normalized finding ready for DB insertion."""
 
+    scanner: str
     category: str
     severity: str
     confidence: float
     title: str
     description: str
-    file_path: str | None
-    line_start: int | None
-    line_end: int | None
-    evidence: str | None   # always masked for secrets
-    remediation: str | None
-    cve_id: str | None
-    cvss_score: float | None
     fingerprint: str
+    file_path: str | None = None
+    line_start: int | None = None
+    line_end: int | None = None
+    evidence: str | None = None   # always masked for secrets
+    remediation: str | None = None
+    cve_id: str | None = None
+    cvss_score: float | None = None
 
 
 # ── Normalization ──────────────────────────────────────────────────────────────
@@ -102,9 +103,10 @@ def normalize(raw_findings: list[RawFinding]) -> list[CanonicalFinding]:
         seen.add(fp)
 
         canonical = CanonicalFinding(
+            scanner=raw.scanner,
             category=raw.category,
-            severity=_map_severity(raw.raw_severity),
-            confidence=_map_confidence(raw.extra.get("confidence")),
+            severity=_map_severity(raw.severity),
+            confidence=raw.confidence,
             title=raw.title,
             description=raw.description,
             file_path=raw.file_path,

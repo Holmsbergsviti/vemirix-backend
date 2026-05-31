@@ -133,7 +133,7 @@ class DepsScanner(ScannerBase):
 
                 findings.append(RawFinding(
                     scanner=self.name,
-                    raw_severity=severity,
+                    severity=severity,
                     category="dependencies",
                     title=f"{pkg_name}=={version} — {vuln_id}",
                     description=(

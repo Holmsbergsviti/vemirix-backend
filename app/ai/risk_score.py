@@ -24,7 +24,7 @@ _SEVERITY_WEIGHTS: dict[str, float] = {
 _DIMINISHING_FACTOR = 0.85
 
 # Max possible raw score (saturates around this)
-_MAX_RAW = 120.0
+_MAX_RAW = 40.0
 
 
 @dataclass
@@ -85,7 +85,7 @@ def compute_risk_score(findings: list[CanonicalFinding]) -> RiskBreakdown:
 
     # Top contributors: highest severity findings by title (up to 5)
     sorted_findings = sorted(
-        [f for f in findings if not f.suppressed if hasattr(f, "suppressed") else True],
+        [f for f in findings if not getattr(f, "suppressed", False)],
         key=lambda f: (
             ["critical", "high", "medium", "low", "info"].index(f.severity),
             -f.confidence,
