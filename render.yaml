@@ -1,0 +1,128 @@
+# render.yaml — Vemirix one-click deploy on Render
+#
+# Usage:
+#   1. Push this repo to GitHub
+#   2. Go to render.com → New → Blueprint → connect this repo
+#   3. Render reads this file and creates all 4 services automatically
+#   4. Fill in the required env vars marked as `sync: false` in the dashboard
+#
+# Services created:
+#   - vemirix-api      (FastAPI, WORKER_MODE=false)
+#   - vemirix-worker   (ARQ, WORKER_MODE=true)
+#   - vemirix-postgres (PostgreSQL 16)
+#   - vemirix-redis    (Redis 7)
+
+services:
+
+  # ── API Server ──────────────────────────────────────────────────────────────
+  - type: web
+    name: vemirix-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: WORKER_MODE
+        value: "false"
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vemirix-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: vemirix-redis
+          property: connectionString
+      # ── Fill these in the Render dashboard ──
+      - key: APP_SECRET_KEY
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: AI_DEFAULT_PROVIDER
+        value: openai
+      - key: AI_DEFAULT_MODEL_PROFILE
+        value: balanced
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_REGION
+        value: auto
+
+  # ── Background Worker ───────────────────────────────────────────────────────
+  - type: worker
+    name: vemirix-worker
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    autoDeploy: true
+    envVars:
+      - key: WORKER_MODE
+        value: "true"
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vemirix-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: vemirix-redis
+          property: connectionString
+      - key: APP_SECRET_KEY
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: AI_DEFAULT_PROVIDER
+        value: openai
+      - key: AI_DEFAULT_MODEL_PROFILE
+        value: balanced
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_REGION
+        value: auto
+
+# ── Databases ─────────────────────────────────────────────────────────────────
+databases:
+  - name: vemirix-postgres
+    databaseName: vemirix
+    user: vemirix
+    plan: free
+
+# ── Redis ─────────────────────────────────────────────────────────────────────
+  - type: redis
+    name: vemirix-redis
+    plan: free
+    maxmemoryPolicy: noeviction
