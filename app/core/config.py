@@ -37,6 +37,16 @@ class Settings(BaseSettings):
     # ── Database ───────────────────────────────────────────────────────────
     database_url: str = "postgresql+asyncpg://vemirix:vemirix@localhost:5432/vemirix"
 
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def fix_database_url(cls, v: str) -> str:
+        # Render (and many providers) give postgres:// or postgresql:// — convert for asyncpg
+        if v.startswith("postgres://"):
+            return v.replace("postgres://", "postgresql+asyncpg://", 1)
+        if v.startswith("postgresql://"):
+            return v.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return v
+
     # ── Redis ──────────────────────────────────────────────────────────────
     redis_url: str = "redis://localhost:6379/0"
 
