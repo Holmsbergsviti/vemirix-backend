@@ -49,7 +49,7 @@ class Settings(BaseSettings):
         return f"{self.app_base_url}/api/v1/auth/github/callback"
 
     # ── AI Providers ───────────────────────────────────────────────────────
-    ai_default_provider: Literal["openai", "anthropic"] = "openai"
+    ai_default_provider: Literal["openai", "anthropic"] = "anthropic"
     ai_default_model_profile: Literal["fast", "balanced", "best"] = "balanced"
 
     openai_api_key: str = ""

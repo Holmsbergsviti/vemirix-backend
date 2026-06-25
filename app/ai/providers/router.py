@@ -31,8 +31,8 @@ def get_provider(preferred: str | None = None) -> LLMProvider:
     name = preferred or settings.ai_default_provider
     cls = _PROVIDERS.get(name)
     if cls is None:
-        logger.warning("Unknown provider requested, falling back to OpenAI", provider=name)
-        cls = OpenAIProvider
+        logger.warning("Unknown provider requested, falling back to Anthropic", provider=name)
+        cls = AnthropicProvider
     logger.debug("LLM provider selected", provider=name)
     return cls()
 
