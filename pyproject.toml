@@ -20,6 +20,7 @@ dependencies = [
 
     # Config + validation
     "pydantic>=2.7.1",
+    "pydantic[email]>=2.7.1",
     "pydantic-settings>=2.3.0",
 
     # Auth
