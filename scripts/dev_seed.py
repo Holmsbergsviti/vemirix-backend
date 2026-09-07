@@ -13,6 +13,7 @@ Creates:
 """
 import asyncio
 import sys
+from datetime import UTC
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -22,23 +23,24 @@ async def seed():
     from dotenv import load_dotenv
     load_dotenv()
 
+    import json
+    from datetime import datetime
+
     from sqlalchemy.ext.asyncio import AsyncSession
-    from app.db.session import async_engine
-    from app.db.base import Base
-    from app.models.user import User, PasswordIdentity
-    from app.models.workspace import Workspace, WorkspaceMember
+
+    from app.core.security import hash_password
+    from app.db.base import Base, new_uuid
+    from app.db.session import engine
+    from app.models.finding import Finding
     from app.models.repo import Repo
     from app.models.scan_job import ScanJob
-    from app.models.finding import Finding
-    from app.core.security import hash_password
-    from app.db.base import new_uuid
-    from datetime import datetime, timezone
-    import json
+    from app.models.user import PasswordIdentity, User
+    from app.models.workspace import Workspace, WorkspaceMember
 
-    async with async_engine.begin() as conn:
+    async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    async with AsyncSession(async_engine, expire_on_commit=False) as session:
+    async with AsyncSession(engine, expire_on_commit=False) as session:
         # User
         user_id = new_uuid()
         user = User(
@@ -55,7 +57,7 @@ async def seed():
 
         # Workspace
         ws_id = new_uuid()
-        ws = Workspace(id=ws_id, name="Dev Workspace", slug="dev-workspace", owner_id=user_id)
+        ws = Workspace(id=ws_id, name="Dev Workspace", slug="dev-workspace", type="personal")
         session.add(ws)
         member = WorkspaceMember(workspace_id=ws_id, user_id=user_id, role="owner")
         session.add(member)
@@ -79,7 +81,7 @@ async def seed():
 
         # Scan Job
         scan_id = new_uuid()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         exec_summary = {
             "overview": "This repository has several moderate security issues. A hardcoded API key was found in the configuration, and a vulnerable dependency was detected. Immediate remediation is recommended.",
             "top_risks": [
@@ -121,7 +123,8 @@ async def seed():
         job = ScanJob(
             id=scan_id,
             repo_id=repo_id,
-            status="completed",
+            triggered_by=user_id,
+            status="succeeded",
             mode="safe",
             risk_score=62,
             findings_count=3,
@@ -153,7 +156,7 @@ async def seed():
             ),
             Finding(
                 id=new_uuid(), scan_job_id=scan_id,
-                category="deps", severity="high", confidence=0.99,
+                category="dependencies", severity="high", confidence=0.99,
                 title="CVE-2023-32681: requests HTTP header injection",
                 description="requests 2.20.0 is vulnerable to HTTP header injection via crafted URL inputs.",
                 file_path="requirements.txt", line_start=3,
@@ -180,7 +183,7 @@ async def seed():
         await session.commit()
 
     print("✅ Dev seed complete.")
-    print(f"   User: dev@vemirix.io / DevPassword1!")
+    print("   User: dev@vemirix.io / DevPassword1!")
     print(f"   Workspace ID: {ws_id}")
     print(f"   Repo ID: {repo_id}")
     print(f"   Scan ID: {scan_id}")

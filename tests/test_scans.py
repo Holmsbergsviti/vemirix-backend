@@ -19,8 +19,8 @@ from httpx import AsyncClient
 @pytest.mark.asyncio
 async def test_create_scan_requires_auth(client: AsyncClient, test_workspace, db_session):
     # Attach a repo first so we have a repo_id
-    from app.models.repo import Repo
     from app.db.base import new_uuid
+    from app.models.repo import Repo
 
     repo = Repo(
         id=new_uuid(),
@@ -41,8 +41,8 @@ async def test_create_scan_requires_auth(client: AsyncClient, test_workspace, db
 
 @pytest.mark.asyncio
 async def test_create_scan_success(client: AsyncClient, auth_headers, test_workspace, db_session):
-    from app.models.repo import Repo
     from app.db.base import new_uuid
+    from app.models.repo import Repo
 
     repo = Repo(
         id=new_uuid(),
@@ -79,9 +79,9 @@ async def test_get_scan_not_found(client: AsyncClient, auth_headers):
 
 @pytest.mark.asyncio
 async def test_get_scan_found(client: AsyncClient, auth_headers, test_workspace, db_session):
+    from app.db.base import new_uuid
     from app.models.repo import Repo
     from app.models.scan_job import ScanJob
-    from app.db.base import new_uuid
 
     repo = Repo(
         id=new_uuid(), workspace_id=test_workspace.id,
@@ -106,9 +106,9 @@ async def test_get_scan_found(client: AsyncClient, auth_headers, test_workspace,
 
 @pytest.mark.asyncio
 async def test_list_findings_empty(client: AsyncClient, auth_headers, test_workspace, db_session):
+    from app.db.base import new_uuid
     from app.models.repo import Repo
     from app.models.scan_job import ScanJob
-    from app.db.base import new_uuid
 
     repo = Repo(
         id=new_uuid(), workspace_id=test_workspace.id,

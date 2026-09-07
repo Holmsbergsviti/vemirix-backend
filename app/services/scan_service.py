@@ -7,7 +7,7 @@ Purpose:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +24,7 @@ logger = get_logger(__name__)
 
 
 async def _assert_repo_access(db: AsyncSession, repo_id: str, user_id: str) -> Repo:
-    repo = await db.scalar(select(Repo).where(Repo.id == repo_id, Repo.is_active == True))
+    repo = await db.scalar(select(Repo).where(Repo.id == repo_id, Repo.is_active.is_(True)))
     if not repo:
         raise NotFoundError("Repository not found.")
     member = await db.scalar(
@@ -123,5 +123,5 @@ async def cancel_scan(db: AsyncSession, job_id: str, user_id: str) -> ScanJob:
     if job.status not in (ScanStatus.QUEUED, ScanStatus.RUNNING):
         raise ForbiddenError(f"Cannot cancel a scan in '{job.status}' state.")
     job.status = ScanStatus.CANCELLED
-    job.finished_at = datetime.now(timezone.utc)
+    job.finished_at = datetime.now(UTC)
     return job

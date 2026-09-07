@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 import re
-from pathlib import Path
 
 from app.scanners.base import RawFinding, ScannerBase
 
@@ -59,7 +58,8 @@ def _shannon_entropy(s: str) -> float:
 def _check_entropy(line: str) -> list[tuple[str, str]]:
     """Find high-entropy string literals that might be secrets."""
     findings = []
-    for match in re.finditer(r"['\"]([A-Za-z0-9+/=_\-]{%d,})['\"]" % _MIN_ENTROPY_LEN, line):
+    pattern = r"['\"]([A-Za-z0-9+/=_\-]{" + str(_MIN_ENTROPY_LEN) + r",})['\"]"
+    for match in re.finditer(pattern, line):
         value = match.group(1)
         if _shannon_entropy(value) >= _ENTROPY_THRESHOLD:
             findings.append(("High-entropy string (possible secret)", value))

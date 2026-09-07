@@ -13,9 +13,13 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, EmailStr, Field
 
 from app.api.deps import CurrentUser, DBDep
-from app.core.security import TokenPair, decode_refresh_token, issue_token_pair
 from app.core.errors import UnauthorizedError
-from app.services.auth_service import exchange_github_code, login_with_password, register_with_password
+from app.core.security import TokenPair, decode_refresh_token, issue_token_pair
+from app.services.auth_service import (
+    exchange_github_code,
+    login_with_password,
+    register_with_password,
+)
 from app.services.github_service import GitHubService
 
 router = APIRouter(prefix="/auth", tags=["auth"])

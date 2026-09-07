@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DBDep, require_workspace_role
+from app.api.deps import CurrentUser, DBDep
 from app.core.errors import ConflictError, NotFoundError
 from app.db.base import new_uuid
 from app.models.user import User

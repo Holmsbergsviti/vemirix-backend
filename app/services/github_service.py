@@ -85,7 +85,7 @@ class GitHubService:
         """Returns an authenticated HTTPS clone URL."""
         return f"https://x-access-token:{access_token}@github.com/{owner}/{repo}.git"
 
-    async def __aenter__(self) -> "GitHubService":
+    async def __aenter__(self) -> GitHubService:
         return self
 
     async def __aexit__(self, *args: object) -> None:

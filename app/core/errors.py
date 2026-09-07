@@ -10,7 +10,6 @@ from typing import Any
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
-
 # ── Exception classes ──────────────────────────────────────────────────────────
 
 
@@ -47,7 +46,7 @@ class ConflictError(VemirixError):
 
 
 class ValidationError(VemirixError):
-    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    status_code = 422  # Unprocessable Content
     error_code = "validation_error"
 
 

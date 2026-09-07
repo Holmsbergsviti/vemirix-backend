@@ -12,7 +12,6 @@ from dataclasses import dataclass
 
 from app.scanners.base import RawFinding
 
-
 # ── Severity mapping ───────────────────────────────────────────────────────────
 
 _SEVERITY_MAP: dict[str, str] = {

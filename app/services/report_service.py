@@ -11,14 +11,13 @@ import json
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from sqlalchemy import select
 
-from app.core.config import settings
 from app.core.errors import NotFoundError, ScanError
 from app.core.logging import get_logger
-from app.models.scan_job import ScanJob, ScanStatus
+from app.models.scan_job import ScanJob
 
 logger = get_logger(__name__)
 

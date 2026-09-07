@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnauthorizedError
 from app.core.logging import get_logger
-from app.core.security import hash_password, issue_token_pair, verify_password, TokenPair
+from app.core.security import TokenPair, hash_password, issue_token_pair, verify_password
 from app.db.base import new_uuid
 from app.models.user import GitHubIdentity, PasswordIdentity, User
 from app.models.workspace import Workspace, WorkspaceMember

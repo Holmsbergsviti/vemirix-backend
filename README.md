@@ -152,9 +152,9 @@ make secret       # Generate a secure APP_SECRET_KEY
 
 ---
 
-## 👥 Founders
+## 👤 Maintainer
 
-Built by Vlad & Maks.
+Built and maintained by Vlad.
 
 ---
 

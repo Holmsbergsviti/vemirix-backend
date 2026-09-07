@@ -1,0 +1,74 @@
+# Security
+
+Vemirix is a security product, so the codebase holds itself to the same bar it
+reports on. This document is a self-review of the v1 security posture: what is
+protected, how, and what is explicitly deferred.
+
+## Reporting a vulnerability
+
+Please report suspected vulnerabilities privately to the maintainer rather than
+opening a public issue. Include steps to reproduce and the affected component.
+You will get an acknowledgement, and a fix or mitigation timeline.
+
+## Data handling
+
+**Secrets are never stored or transmitted in the clear.**
+- The secrets scanner masks every matched value at detection time
+  (`app/scanners/python/secrets.py`) — only a 4-character prefix plus
+  `****REDACTED****` is kept.
+- Normalization masks secret evidence again before it is written to the
+  database (`app/scanners/normalize.py`, `_mask_evidence`), so `category=secrets`
+  findings can never persist a raw value.
+- Before any text is sent to an LLM it is passed through
+  `sanitize_for_prompt` (`app/ai/tasks/common.py`), which redacts GitHub, AWS,
+  OpenAI/Anthropic, Google, Slack and private-key patterns and generic
+  `password=/secret=` assignments.
+- AI usage metering (`app/models/ai_usage.py`) records only metadata (provider,
+  model, token counts) — never prompts or code.
+
+## Authentication & authorization
+
+- Passwords are hashed with bcrypt via passlib (`app/core/security.py`); plain
+  passwords are never stored or logged.
+- Sessions use JWT (HS256) with short-lived access tokens (30 min) and separate
+  refresh tokens (30 days). Token `type` is checked on decode so a refresh token
+  cannot be used as an access token.
+- Every workspace-scoped route verifies membership, and mutating actions
+  (invite, role change) require `owner`/`admin`. The workspace owner's role
+  cannot be changed via the API.
+
+## Scan sandboxing
+
+- Repositories are cloned shallowly (`git clone --depth=1`) into a unique temp
+  directory under `CLONE_BASE_DIR`, and the directory is removed in a `finally`
+  block whether the scan succeeds or fails (`app/workers/tasks.py`).
+- Scanning is read-only static analysis (secrets, dependencies, Bandit SAST).
+  There is **no** destructive or exploitative testing — a v1 non-negotiable.
+- The GitHub token is used only to build an authenticated HTTPS clone URL and is
+  not written to scan artifacts or logs.
+
+## Report storage
+
+- Local backend writes PDFs under `CLONE_BASE_DIR/reports` for development.
+- The S3/R2 backend serves reports via short-lived presigned URLs
+  (`S3_PRESIGNED_URL_EXPIRY`, default 1h) rather than public objects.
+- The download endpoint requires authentication and workspace access.
+
+## Transport & configuration
+
+- `APP_SECRET_KEY` must be a long random value in production (`make secret`
+  generates one). The default placeholder is only for local development.
+- CORS origins are configured explicitly via `CORS_ORIGINS`.
+- API docs (`/docs`, `/redoc`) are disabled when `APP_ENV=production`.
+
+## Known limitations (tracked for post-v1)
+
+- **GitHub OAuth tokens are stored plaintext at rest.** This is called out in
+  `app/models/user.py`; encrypting them (envelope encryption / KMS) is planned.
+- **Logout is client-side only.** JWTs are stateless with no server-side
+  blocklist, so a token remains valid until it expires. A revocation list is
+  planned.
+- **Dependency scanning depends on the OSV API.** If OSV is unreachable the
+  dependency scanner returns no findings (fails open) rather than blocking the
+  scan; secrets and SAST are unaffected.
+- No per-endpoint rate limiting yet beyond the one-active-scan-per-repo guard.
