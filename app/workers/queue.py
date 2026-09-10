@@ -13,15 +13,14 @@ from app.core.config import settings
 
 
 def get_redis_settings() -> RedisSettings:
-    """Parse REDIS_URL into ARQ RedisSettings."""
-    url = settings.redis_url
-    # redis://[user:pass@]host[:port]/db
-    url = url.replace("redis://", "")
-    host_part, _, db_str = url.partition("/")
-    host, _, port_str = host_part.partition(":")
-    port = int(port_str) if port_str else 6379
-    db = int(db_str) if db_str else 0
-    return RedisSettings(host=host or "localhost", port=port, database=db)
+    """Parse REDIS_URL into ARQ RedisSettings.
+
+    Uses ARQ's own DSN parser so authenticated URLs work — managed hosts
+    (Railway, Render, Upstash, …) hand you a URL like
+    ``redis://default:<password>@host:6379/0`` and, for TLS, ``rediss://…``.
+    A naive split on ``:`` / ``/`` mis-parses the credentials, so delegate.
+    """
+    return RedisSettings.from_dsn(settings.redis_url)
 
 
 async def enqueue_scan(job_id: str) -> None:
