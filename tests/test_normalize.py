@@ -11,11 +11,9 @@ Covers:
 """
 from __future__ import annotations
 
-import pytest
-
+from app.ai.risk_score import compute_risk_score
 from app.scanners.base import RawFinding
 from app.scanners.normalize import normalize
-from app.ai.risk_score import compute_risk_score
 
 
 def _raw(**kwargs) -> RawFinding:

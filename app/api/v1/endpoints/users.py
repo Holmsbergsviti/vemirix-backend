@@ -7,7 +7,7 @@ Purpose:
 from __future__ import annotations
 
 from fastapi import APIRouter
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel
 
 from app.api.deps import CurrentUser, DBDep
 

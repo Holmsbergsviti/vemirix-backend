@@ -7,7 +7,6 @@ Purpose:
 """
 from __future__ import annotations
 
-from arq import Worker
 from arq.connections import RedisSettings
 
 from app.workers.queue import get_redis_settings

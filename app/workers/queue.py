@@ -27,7 +27,7 @@ def get_redis_settings() -> RedisSettings:
 async def enqueue_scan(job_id: str) -> None:
     """Enqueue a scan job for the worker to pick up."""
     from arq import create_pool
-    from app.workers.tasks import run_scan
+
 
     redis = await create_pool(get_redis_settings())
     await redis.enqueue_job("run_scan", job_id)

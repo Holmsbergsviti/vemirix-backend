@@ -35,7 +35,7 @@ async def list_repos(
 ) -> list[Repo]:
     await _assert_workspace_access(db, workspace_id, user_id)
     result = await db.execute(
-        select(Repo).where(Repo.workspace_id == workspace_id, Repo.is_active == True)
+        select(Repo).where(Repo.workspace_id == workspace_id, Repo.is_active.is_(True))
     )
     return list(result.scalars().all())
 
@@ -96,7 +96,7 @@ async def get_repo(
 ) -> Repo:
     await _assert_workspace_access(db, workspace_id, user_id)
     repo = await db.scalar(
-        select(Repo).where(Repo.id == repo_id, Repo.workspace_id == workspace_id, Repo.is_active == True)
+        select(Repo).where(Repo.id == repo_id, Repo.workspace_id == workspace_id, Repo.is_active.is_(True))
     )
     if not repo:
         raise NotFoundError("Repository not found.")

@@ -7,10 +7,9 @@ Purpose:
 """
 from __future__ import annotations
 
-import json
 import shutil
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -75,7 +74,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
 
         repo: Repo = job.repo
         job.status = ScanStatus.RUNNING
-        job.started_at = datetime.now(timezone.utc)
+        job.started_at = datetime.now(UTC)
         await db.commit()
 
         clone_dir: Path | None = None
@@ -171,6 +170,9 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             job.findings_count = len(canonical)
             job.critical_count = bd.critical_count
             job.high_count = bd.high_count
+            job.medium_count = bd.medium_count
+            job.low_count = bd.low_count
+            job.info_count = bd.info_count
             if analysis.executive_summary:
                 job.executive_summary = analysis.executive_summary.model_dump_json()
             if analysis.fix_plan:
@@ -190,14 +192,14 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                 logger.error("PDF generation failed", job_id=scan_job_id, error=str(e))
 
             job.status = ScanStatus.SUCCEEDED
-            job.finished_at = datetime.now(timezone.utc)
+            job.finished_at = datetime.now(UTC)
             await db.commit()
             logger.info("Scan completed", job_id=scan_job_id, risk_score=job.risk_score)
 
         except Exception as e:
             logger.error("Scan failed", job_id=scan_job_id, error=str(e))
             job.status = ScanStatus.FAILED
-            job.finished_at = datetime.now(timezone.utc)
+            job.finished_at = datetime.now(UTC)
             job.error_message = str(e)[:1000]
             await db.commit()
         finally:

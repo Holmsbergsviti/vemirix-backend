@@ -5,7 +5,7 @@ Purpose:
 - JWT/session helpers, password hashing helpers, token validation.
 - Shared security primitives used by auth endpoints and services.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from jose import JWTError, jwt
@@ -32,8 +32,8 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 def _create_token(data: dict[str, Any], expires_delta: timedelta) -> str:
     payload = data.copy()
-    payload["exp"] = datetime.now(timezone.utc) + expires_delta
-    payload["iat"] = datetime.now(timezone.utc)
+    payload["exp"] = datetime.now(UTC) + expires_delta
+    payload["iat"] = datetime.now(UTC)
     return jwt.encode(payload, settings.app_secret_key, algorithm=settings.jwt_algorithm)
 
 

@@ -1,7 +1,7 @@
-# Vemirix Team Contract (Vlad ↔ Maks)
+# Vemirix Project Board
 
-This document defines **ownership, responsibilities, files/folders, deadlines, and sync rules**
-so Vlad and Maks can work asynchronously without constant calls.
+This document tracks the scope, roadmap, and status of **Vemirix v1**. It is
+maintained by **Vlad** (solo maintainer).
 
 ---
 
@@ -15,19 +15,20 @@ Long-term: expand to more languages, continuous scanning, CI/CD, PR fixes.
 
 ---
 
-## 2) Ownership Summary (Global)
+## 2) System Overview
 
-### Vlad — Intelligence / Security Engine (Core IP)
-Owns everything that decides:
-- what is a vulnerability
-- severity + confidence
+Vemirix is a single FastAPI backend with an async worker. The whole system is
+maintained by one person, so the codebase is organized by concern rather than by
+owner:
+
+**Intelligence / Security Engine**
+- what is a vulnerability, severity + confidence
 - deduplication + prioritization
 - fix plan + executive summary logic
 - risk score algorithm
-- scanner modules (Python)
+- Python scanner modules (secrets, dependencies, SAST)
 
-### Maks — Platform / SaaS System
-Owns everything that makes the product run:
+**Platform / SaaS System**
 - auth + sessions
 - workspaces/orgs + roles + invites
 - GitHub OAuth integration + repo linking
@@ -36,238 +37,97 @@ Owns everything that makes the product run:
 - PDF rendering + report download
 - deployment + reliability
 
----
-
-## 3) File/Folder Ownership (No-Conflict Rules)
-
-### Vlad edits (primary ownership)
-- `app/scanners/**`
-- `app/scanners/python/**`
-- `app/scanners/normalize.py`
-- `app/ai/**`
-- `app/ai/engine.py`
-- `app/ai/risk_score.py`
-- `app/ai/tasks/**`
-- `app/ai/knowledge/**`
-- `tests/**` (scanner/AI focused tests & fixtures)
-- `docs/architecture.md` (sections about scanners/AI only)
-
-### Maks edits (primary ownership)
-- `app/api/**`
-- `app/api/v1/**`
-- `app/api/v1/endpoints/**`
-- `app/services/**` (except if explicitly marked AI-owned)
-- `app/models/**` (except if explicitly marked AI-owned)
-- `app/workers/**`
-- `app/db/**` and migrations
-- `app/templates/**` (PDF layout + styling)
-- `scripts/**`
-- `docker-compose.yml`, `Dockerfile`, `Makefile`
-- deployment configs (staging/prod)
-
-### Shared / integration boundary files (touch carefully)
-Only one person changes at a time; the other reviews.
-- `app/services/scan_service.py`
-- `app/workers/tasks.py`
-- `app/models/finding.py` (Vlad defines schema; Maks enforces storage)
-- `docs/api.md` (only if needed, keep minimal)
+See [`docs/architecture.md`](docs/architecture.md) for the full breakdown and
+[`docs/api.md`](docs/api.md) for the API reference.
 
 ---
 
-## 4) Working Style (Asynchronous)
+## 3) Code Map
 
-### Weekly routine (no constant calls)
-- Each Sunday (or any consistent day), each founder posts a short update:
-  - What shipped this week
-  - What’s next
-  - What’s blocked (if anything)
-
-### Calls only when needed
-A call is required only for:
-- changing shared interfaces (e.g., finding format, scan job flow, report structure)
-- integration milestones (end of Month 2 and Month 3)
-Otherwise async messages are enough.
-
-### Branch/PR rules
-- Work on feature branches
-- Small PRs (1–3 days of work max)
-- The other founder reviews and approves before merge
-- No direct commits to `main`
+| Area | Location |
+|---|---|
+| Scanners | `app/scanners/**`, `app/scanners/python/**`, `app/scanners/normalize.py` |
+| AI engine | `app/ai/**` (`engine.py`, `risk_score.py`, `tasks/**`, `knowledge/**`) |
+| API | `app/api/**`, `app/api/v1/endpoints/**` |
+| Services | `app/services/**` |
+| Models & DB | `app/models/**`, `app/db/**` + migrations |
+| Workers | `app/workers/**` |
+| Report template | `app/templates/**` |
+| Scripts | `scripts/**` |
+| Deploy | `Dockerfile`, `docker_compose.yml`, `render.yaml`, `railway.toml` |
+| Tests | `tests/**` |
 
 ---
 
-## 5) Timeline & Deliverables (4–5 months)
+## 4) Working Style
 
-> Dates are “relative months” from project start.
-> Each task includes what “done” means.
-
----
-
-# Month 1 — Foundations (Weeks 1–4)
-
-## Vlad deliverables
-### M1-V1: Define Finding Schema (Week 1)
-Done when:
-- documented structure of a finding (severity, confidence, location, evidence, remediation)
-- included masking rules for secrets
-- represented as a Pydantic model for validation
-
-### M1-V2: Risk Score Design (Week 1–2)
-Done when:
-- score 0–100 function exists
-- includes severity weights + confidence scaling
-- outputs a breakdown (top contributing factors)
-
-### M1-V3: AI Engine Skeleton + Mock Data (Week 2–3)
-Done when:
-- AI engine can accept mock findings and return:
-  - prioritized list
-  - fix plan skeleton
-  - summary skeleton
-- mock dataset exists for testing (20–50 sample findings)
-
-### M1-V4: Normalization Strategy (Week 3–4)
-Done when:
-- rules exist for converting raw scanner output to finding schema
-- dedupe fingerprint approach defined
-
-## Maks deliverables
-### M1-M1: Auth System (Week 1–3)
-Done when:
-- GitHub OAuth login works
-- email/password login works
-- sessions persist + logout works
-- passwords hashed securely
-
-### M1-M2: Personal Workspace + Org Upgrade + Roles (Week 2–4)
-Done when:
-- personal workspace auto-created
-- org creation/upgrade supported
-- roles supported (Owner/Admin/Member/Viewer)
-- invites limited to Owner/Admin
-
-### M1-M3: GitHub Connection Flow (Week 3–4)
-Done when:
-- org can connect GitHub
-- repo list is retrievable
-- repo can be “attached” to org (no scanning yet)
+- Work on feature branches; keep PRs small (1–3 days of work max).
+- No direct commits to `main`; open a PR even when working solo (keeps history reviewable).
+- Interface changes (finding format, scan job flow, report structure) require updating this document.
 
 ---
 
-# Month 2 — Scan Infrastructure (Weeks 5–8)
+## 5) v1 Deliverables — Status
 
-## Vlad deliverables
-### M2-V1: Secrets Scanner (Week 5–6)
-Done when:
-- scans repo files for key/token patterns
-- returns file/line + masked evidence
-- produces low-noise output
+All v1 deliverables are **complete**. Grouped by area:
 
-### M2-V2: Dependency Scanner (Week 6–7)
-Done when:
-- reads requirements.txt and/or pyproject dependencies
-- flags known vulnerable versions (basic)
-- suggests upgrades
+### Findings & scoring
+- [x] Finding schema (severity, confidence, location, evidence, remediation) with secret masking — Pydantic/ORM validated
+- [x] Risk score (0–100) with severity weights + confidence scaling + top-contributor breakdown
+- [x] Normalization: raw scanner output → canonical findings, dedupe by fingerprint, consistent secret masking
 
-### M2-V3: Basic Python SAST (Week 7–8)
-Done when:
-- detects a small set of high-confidence insecure patterns
-- returns actionable findings (not noisy)
+### Scanners
+- [x] Secrets scanner — regex patterns + Shannon entropy, file/line + masked evidence
+- [x] Dependency scanner — `requirements.txt` / `pyproject.toml`, OSV API CVE lookup, upgrade hints
+- [x] Python SAST — Bandit integration mapped to canonical findings
 
-## Maks deliverables
-### M2-M1: Job Queue + Worker Skeleton (Week 5–6)
-Done when:
-- scan job created in API
-- worker picks it up and runs a placeholder task
-- status updates: queued → running → succeeded/failed
+### AI reasoning layer
+- [x] AI engine orchestrating executive summary, per-finding explanations, and fix plan
+- [x] Provider abstraction (OpenAI + Anthropic) with fallback; graceful degradation when no key is set
+- [x] Per-task AI usage metering
 
-### M2-M2: Repo Clone in Worker Sandbox (Week 6–8)
-Done when:
-- worker securely clones attached repo using GitHub token
-- commit hash stored for reproducibility
-- artifacts/logs stored safely
+### Platform
+- [x] Auth: email/password + GitHub OAuth, JWT access/refresh, hashed passwords
+- [x] Personal workspace auto-created on signup; orgs, roles (owner/admin/member), invites
+- [x] GitHub connection + repo listing + attach repo to workspace
+- [x] Job queue + ARQ worker: `queued → running → succeeded/failed`
+- [x] Worker sandbox clone using GitHub token; commit hash recorded for reproducibility
+- [x] Findings persisted per job; scan history per repo
+- [x] End-to-end pipeline: scan → normalize → AI → store → PDF
+- [x] PDF report generation (WeasyPrint + Jinja2) with secure download endpoint
+- [x] Audit-friendly structured logging; safe, consistent error responses
 
----
-
-# Month 3 — End-to-End Pipeline (Weeks 9–12)
-
-## Vlad deliverables
-### M3-V1: Normalization Layer Implementation (Week 9–10)
-Done when:
-- raw scanner outputs become valid Findings
-- fingerprints created for dedupe
-- secrets masked consistently
-
-### M3-V2: Dedupe + Prioritization + Fix Plan v1 (Week 10–12)
-Done when:
-- repeated findings are merged
-- ordering is sensible (secrets first, critical deps next, etc.)
-- fix plan has steps + verification
-
-## Maks deliverables
-### M3-M1: Persist Findings + Scan History (Week 9–10)
-Done when:
-- findings saved to DB per job
-- scan history list per repo exists
-
-### M3-M2: Full Integration (Week 10–12)
-Done when:
-- clicking “Scan” runs scanners in worker
-- results appear in API endpoints
-- failures are reported cleanly
+### Infrastructure
+- [x] Alembic migration in lockstep with the ORM models (verified by a test)
+- [x] Dockerfile + compose stack (API + worker + Postgres + Redis)
+- [x] Render / Railway deploy configs
+- [x] Test suite (auth, normalization, risk score, scans, deps, report, workspaces, migration) + CI
 
 ---
 
-# Month 4 — PDF Reporting + AI Polish (Weeks 13–16)
+## 6) Roadmap (post-v1)
 
-## Vlad deliverables
-### M4-V1: Executive Summary + Explanation Quality (Week 13–16)
-Done when:
-- summary is concise, credible
-- remediation steps are clear and safe
-- noise is reduced further
-
-## Maks deliverables
-### M4-M1: PDF Report Generation (Week 13–15)
-Done when:
-- HTML template renders report JSON
-- PDF is generated and stored
-- secure download endpoint works
-
-### M4-M2: Audit Logging + Robust Errors (Week 14–16)
-Done when:
-- key actions logged (connect GitHub, run scan, download report)
-- retry/timeout behavior is sane
-- error messages are safe and useful
+- Continuous scanning + scheduled re-scans
+- CI/CD integration (GitHub checks / PR annotations)
+- Automated remediation suggestions (PR fixes)
+- Multi-language support beyond Python
+- API & web-application analysis
 
 ---
 
-# Month 5 — Beta + Hardening (Weeks 17–20)
+## 7) Non-Negotiables
 
-## Vlad deliverables
-### M5-V1: Benchmarks + Tuning (Week 17–20)
-Done when:
-- benchmark repos exist
-- false positives tracked
-- scoring/prioritization tuned based on tests
-
-## Maks deliverables
-### M5-M1: Deployment + Monitoring (Week 17–20)
-Done when:
-- staging/prod environment exists
-- basic monitoring/logging in place
-- backups for DB
-- stable onboarding flow
+- No destructive testing in v1.
+- Secrets must never be stored unmasked or sent to AI providers.
+- Interface changes require updating this document.
 
 ---
 
-## 6) Non-Negotiables
-- No destructive testing in v1
-- Secrets must never be stored unmasked or sent to AI providers
-- PRs must be reviewed by the other founder before merge
-- Interface changes require updating this document
+## 8) Change Log
 
----
-
-## 7) Change Log
+- **v1 completed & hardened** (07.09.2026): full end-to-end pipeline verified; Alembic migration
+  brought in sync with the ORM models; scan pipeline count write-back, dev seed, and engine
+  configuration fixed; lint cleaned; test suite and CI added; security self-review documented
+  in [`SECURITY.md`](SECURITY.md).
+- Project transitioned to a single maintainer (Vlad).
 - v1 created: (02.03.2026)

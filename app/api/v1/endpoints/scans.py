@@ -31,6 +31,9 @@ class ScanJobOut(BaseModel):
     findings_count: int
     critical_count: int
     high_count: int
+    medium_count: int
+    low_count: int
+    info_count: int
     commit_hash: str | None
     branch: str | None
     started_at: str | None
@@ -63,6 +66,7 @@ def _job_out(j) -> ScanJobOut:
         id=j.id, repo_id=j.repo_id, status=j.status, mode=j.mode,
         risk_score=j.risk_score, findings_count=j.findings_count,
         critical_count=j.critical_count, high_count=j.high_count,
+        medium_count=j.medium_count, low_count=j.low_count, info_count=j.info_count,
         commit_hash=j.commit_hash, branch=j.branch,
         started_at=j.started_at.isoformat() if j.started_at else None,
         finished_at=j.finished_at.isoformat() if j.finished_at else None,
@@ -107,6 +111,7 @@ async def get_findings(scan_id: str, current_user: CurrentUser, db: DBDep):
 @router.get("/{scan_id}/report")
 async def download_report(scan_id: str, current_user: CurrentUser, db: DBDep):
     from fastapi.responses import RedirectResponse
+
     from app.services.storage_service import get_pdf_download_url, is_s3_backend
 
     job = await get_scan_job(db, scan_id, current_user.id)
