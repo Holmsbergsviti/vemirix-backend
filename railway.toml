@@ -1,29 +1,29 @@
-# railway.toml — Vemirix Railway deployment configuration
+# railway.toml — shared build/deploy defaults for Vemirix on Railway.
 #
-# Railway deployment: https://railway.app
+# This project runs as FOUR services in one Railway project:
+#   1. vemirix-api      — FastAPI server      (WORKER_MODE=false)  ← public
+#   2. vemirix-worker   — ARQ background jobs  (WORKER_MODE=true)   ← no domain
+#   3. Postgres         — Railway database plugin
+#   4. Redis            — Railway database plugin
 #
-# This project deploys as TWO services from the same repo:
-#   1. api    — FastAPI server  (WORKER_MODE=false)
-#   2. worker — ARQ background  (WORKER_MODE=true)
+# Both the api and worker services build from THIS repo and THIS Dockerfile;
+# the single image switches mode from the WORKER_MODE env var (see
+# docker-entrypoint.sh). This file is read by both, so it only contains the
+# settings that are safe to share. The health check is intentionally NOT set
+# here — a health check belongs only on the api service (the worker has no HTTP
+# server and would fail it). Set it on the api service in the dashboard:
+#   Settings → Deploy → Health Check Path = /health
 #
-# In the Railway dashboard:
-#   - Create a new project and add a PostgreSQL plugin → set DATABASE_URL
-#   - Add a Redis plugin → set REDIS_URL
-#   - Deploy this repo twice as two services; set WORKER_MODE accordingly
-#   - Set all other env vars from .env.example in each service's Variables tab
-#
-# Alternatively, use the Railway CLI:
-#   railway up
+# Full step-by-step: see DEPLOY.md.
 
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-healthcheckPath = "/health"
-healthcheckTimeout = 30
+# Restart on crash, but don't hammer forever.
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 3
 
-# Railway injects $PORT automatically. The entrypoint script reads it.
-# Set WORKER_MODE=true in the worker service variables.
+# Railway injects $PORT; docker-entrypoint.sh reads it for the api service.
+# Migrations (`alembic upgrade head`) also run from the entrypoint on api start.
