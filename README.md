@@ -1,163 +1,199 @@
 # Vemirix
 
-AI-powered security clarity for Python teams.
+**AI-powered security clarity for Python teams.**
+
+Vemirix scans Python GitHub repositories, produces high-confidence findings, scores
+the repo's risk 0–100, and generates a clean, prioritized security report — without
+drowning developers in noise.
+
+> **Status:** v1 — live and running in production. Backend/API only (no web UI yet).
+> See [`ROADMAP.md`](ROADMAP.md) for what's next.
 
 ---
 
-## 🚀 Vision
+## Why Vemirix
 
-Modern security tools generate excessive findings and overwhelm developers.
+Most security tools emit hundreds of low-value findings and leave developers to
+sort real risks from noise. Vemirix focuses on the opposite:
 
-Vemirix focuses on:
-
-- High-confidence findings
-- Intelligent prioritization
-- Clear remediation guidance
-- Clean, developer-friendly reporting
-
-Our goal is to become a continuous security clarity layer for modern development teams.
+- **High-confidence findings** — secrets, vulnerable dependencies, and dangerous code patterns.
+- **Intelligent prioritization** — a deterministic 0–100 risk score plus an optional AI reasoning layer that explains *why a finding matters* and *what to do about it*.
+- **Clear remediation** — an ordered fix plan with verification steps.
+- **Developer-friendly reporting** — a branded PDF report, or JSON via the API.
 
 ---
 
-## 🏗️ Current Scope (v1)
+## Features
 
-- GitHub integration (public & private repositories)
-- Python repository scanning
-- Secrets detection
-- Dependency vulnerability analysis
-- Static security analysis
-- AI-powered prioritization layer
-- Risk scoring (0–100)
-- Professional PDF report generation
-
----
-
-## 🔒 Safety & Scope
-
-Vemirix operates under explicit user authorization.
-
-It is designed for defensive security analysis and does not perform destructive or exploitative testing.
+| Area | What it does |
+|---|---|
+| **Secrets scanning** | Regex + Shannon-entropy detection of API keys, tokens, and credentials. Evidence is always masked before storage or AI. |
+| **Dependency scanning** | Parses `requirements*.txt` / `pyproject.toml` and queries the [OSV](https://osv.dev) database for known CVEs, with upgrade hints. |
+| **Static analysis (SAST)** | [Bandit](https://bandit.readthedocs.io) integration mapped to canonical findings; tests/vendored code excluded to cut noise. |
+| **Risk scoring** | Deterministic 0–100 score with severity weights, confidence scaling, and diminishing returns. Works with zero AI calls. |
+| **AI reasoning (optional)** | Executive summary, per-finding explanations, and an ordered fix plan via OpenAI or Anthropic. Degrades gracefully when no key is set. |
+| **Reports** | Jinja2 + WeasyPrint PDF, stored locally or on S3 / Cloudflare R2 with presigned download URLs. |
+| **Platform** | GitHub OAuth + email/password auth, personal & org workspaces with roles, repo linking, async scan jobs, scan history, AI-usage metering. |
 
 ---
 
-## 🛠️ Architecture Overview
+## Architecture
 
-- Python backend (FastAPI)
-- Worker queue for asynchronous scans (ARQ + Redis)
-- Containerized sandbox execution
-- Normalized findings schema (PostgreSQL)
-- AI reasoning layer for prioritization and remediation guidance (OpenAI / Anthropic)
-- PDF report generation (WeasyPrint + Jinja2)
-- Object storage for reports (local disk / S3 / Cloudflare R2)
+```
+GitHub OAuth → API (FastAPI) → Job Queue (Redis / ARQ) → Worker
+                                                             ↓
+                                                Clone repo (sandbox)
+                                                             ↓
+                                        Scanners (secrets · deps · SAST)
+                                                             ↓
+                                          Normalize + deduplicate (fingerprints)
+                                                             ↓
+                                          AI engine (risk score + reasoning)
+                                                             ↓
+                                              Store findings (PostgreSQL)
+                                                             ↓
+                                          Render PDF → object storage (S3/R2)
+```
 
-See [`docs/architecture.md`](docs/architecture.md) for the full breakdown.
+The API and the worker run from **one Docker image**, switched by the `WORKER_MODE`
+env var. Full component breakdown in [`docs/architecture.md`](docs/architecture.md);
+API reference in [`docs/api.md`](docs/api.md).
+
+### Tech stack
+
+Python 3.11+ · FastAPI · SQLAlchemy 2 (async) + Alembic · PostgreSQL · Redis + ARQ ·
+Pydantic v2 · WeasyPrint + Jinja2 · Bandit · OSV · OpenAI / Anthropic · structlog ·
+Docker.
 
 ---
 
-## ⚙️ Local Setup
+## Quickstart (local)
 
-**Requirements:** Python 3.11+, Docker, Git
+**Requirements:** Python 3.11+, Docker, Git.
 
 ```bash
-# 1. Clone and install deps
+# 1. Clone and install
 git clone https://github.com/Holmsbergsviti/vemirix-backend.git
 cd vemirix-backend
 pip install -e ".[dev]"
 
-# 2. Configure environment
+# 2. Configure
 cp .env.example .env
-# Edit .env — set DATABASE_URL, REDIS_URL, GITHUB_CLIENT_ID/SECRET, OPENAI_API_KEY
+make secret            # generate APP_SECRET_KEY, paste into .env
 
-# 3. Start backing services
+# 3. Start Postgres + Redis
 docker compose -f docker_compose.yml up postgres redis -d
 
-# 4. Run migrations
+# 4. Migrate + (optional) seed
 make migrate
-
-# 5. Seed dev data (optional)
 make seed
 
-# 6. Start API + worker (two terminals)
+# 5. Run API + worker (two terminals)
 make run
 make worker
 ```
 
-API docs available at: `http://localhost:8000/docs`
+Interactive API docs: `http://localhost:8000/docs` (enabled when `APP_ENV=development`).
 
----
-
-## 🐳 Full Docker Stack
+### Full Docker stack
 
 ```bash
-# Build and start everything (API + worker + Postgres + Redis)
-make docker-up
-
-# Tear down
+make docker-up      # API + worker + Postgres + Redis
 make docker-down
 ```
 
 ---
 
-## ☁️ Deploy to Render (one-click)
+## Deployment
 
-1. Push to GitHub
-2. Go to [render.com](https://render.com) → **New → Blueprint**
-3. Connect this repo — Render reads `render.yaml` and creates all services
-4. Fill in the secret env vars in the Render dashboard (API keys, secret key, S3 creds)
-5. Run the initial migration via Render Shell: `make migrate`
+Vemirix runs as four services: **API**, **worker**, **PostgreSQL**, **Redis**.
 
-See [`.env.example`](.env.example) for all required variables.
+- **Railway** — step-by-step guide in [`DEPLOY.md`](DEPLOY.md) (`railway.toml` included).
+- **Render** — one-click Blueprint via `render.yaml`.
+
+Both run migrations automatically on the API's first boot (`docker-entrypoint.sh`).
 
 ---
 
-## 🧪 Tests
+## Running a scan (API flow)
+
+All endpoints are under `/api/v1`. Authenticate, link a repo, start a scan, read findings:
+
+1. `GET  /auth/github/authorize` → open the returned `url`, authorize → callback returns an `access_token`.
+2. `GET  /workspaces` → your personal workspace `id`.
+3. `GET  /github/repos` → pick a repo.
+4. `POST /workspaces/{workspace_id}/repos` → attach it; returns a repo `id`.
+5. `POST /scans` → `{ "repo_id": "...", "mode": "safe" }` → returns a scan `id`.
+6. `GET  /scans/{scan_id}` → poll until `status: "succeeded"`.
+7. `GET  /scans/{scan_id}/findings` → results.
+8. `GET  /scans/{scan_id}/report` → PDF (requires object storage configured).
+
+---
+
+## Configuration
+
+All settings live in `app/core/config.py` (pydantic-settings) and are overridable by
+environment variables. See [`.env.example`](.env.example) for the full list. Key ones:
+
+| Variable | Purpose |
+|---|---|
+| `APP_SECRET_KEY` | JWT signing secret (**required** in production; `make secret`). |
+| `APP_ENV` | `development` \| `staging` \| `production` (docs are disabled in production). |
+| `DATABASE_URL` | PostgreSQL DSN (`postgres://` / `postgresql://` are auto-normalized to asyncpg). |
+| `REDIS_URL` | Redis DSN, including authenticated `redis://default:…@host:6379`. |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub OAuth app credentials. |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | Optional — enables the AI reasoning layer. |
+| `STORAGE_BACKEND` | `local` or `s3` (S3 / Cloudflare R2). |
+
+---
+
+## Developer commands
+
+```bash
+make run          # API server
+make worker       # background worker
+make migrate      # apply migrations
+make seed         # seed dev data
+make test         # run tests
+make test-cov     # tests with coverage
+make lint         # ruff
+make format       # black + ruff --fix
+make typecheck    # mypy
+make secret       # generate an APP_SECRET_KEY
+```
+
+---
+
+## Testing
 
 ```bash
 make test
-make test-cov   # with coverage report
 ```
 
----
-
-## 🔧 Developer Commands
-
-```bash
-make run          # Start API server
-make worker       # Start background worker
-make migrate      # Apply DB migrations
-make migrate-auto MSG="add table"  # Generate new migration
-make seed         # Seed dev data
-make lint         # Lint with ruff
-make format       # Format with black + ruff --fix
-make typecheck    # Type-check with mypy
-make secret       # Generate a secure APP_SECRET_KEY
-```
+The suite covers auth, normalization & risk scoring, the scan API, the dependency
+scanner, report building, workspaces, AI graceful-degradation, and a
+migration-vs-models drift check. CI runs lint + tests on every push
+(`.github/workflows/ci.yml`).
 
 ---
 
-## 📖 Documentation
+## Security
 
-- [`docs/api.md`](docs/api.md) — Full API endpoint reference
-- [`docs/architecture.md`](docs/architecture.md) — Architecture overview
+Vemirix operates only on repositories the user is authorized to access, performs
+**defensive, read-only** analysis, and never runs destructive or exploitative tests
+in v1. Secrets are masked before they're stored or sent to any LLM. See
+[`SECURITY.md`](SECURITY.md) for the full posture and known limitations, and how to
+report a vulnerability.
 
----
+## Roadmap
 
-## 📌 Roadmap
+Continuous scanning, CI/CD integration, an agentic AI security layer, and
+authorized dynamic testing — see [`ROADMAP.md`](ROADMAP.md).
 
-- Continuous scanning
-- CI/CD integration
-- Multi-language support
-- API & web application analysis
-- Automated remediation suggestions
-
----
-
-## 👤 Maintainer
+## Maintainer
 
 Built and maintained by Vlad.
 
----
+## License
 
-## ⚖️ License
-
-Private repository – All rights reserved.
+Private repository — all rights reserved.

@@ -5,7 +5,9 @@ Purpose:
 - Loads environment variables and app settings (DB URL, Redis URL, secrets, env mode).
 - Exposes a typed settings object used across the codebase.
 """
+import tempfile
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import field_validator
@@ -73,7 +75,7 @@ class Settings(BaseSettings):
     anthropic_model_best: str = "claude-3-5-sonnet-20241022"
 
     # ── Workers / Clone sandbox ────────────────────────────────────────────
-    clone_base_dir: str = "/tmp/vemirix-clones"
+    clone_base_dir: str = str(Path(tempfile.gettempdir()) / "vemirix-clones")
     max_concurrent_scans_per_workspace: int = 3
 
     # ── JWT ────────────────────────────────────────────────────────────────

@@ -52,8 +52,14 @@ class SASTScanner(ScannerBase):
                     str(self.repo_path),
                     "-f", "json",
                     "--quiet",
-                    # Skip tests that are too noisy for v1
+                    # Skip checks that are too noisy for v1
                     "--skip", "B101,B404",
+                    # Exclude tests and vendored/generated code: test fixtures
+                    # (fake passwords, subprocess calls) generate almost all the
+                    # false positives and drown out real findings.
+                    "--exclude",
+                    "*/tests/*,*/test/*,*/.venv/*,*/venv/*,*/node_modules/*,"
+                    "*/.git/*,*/migrations/*,*/__pycache__/*",
                 ],
                 capture_output=True,
                 text=True,
