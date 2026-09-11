@@ -48,7 +48,13 @@ async def attach_repo(
 ) -> Repo:
     await _assert_workspace_access(db, workspace_id, user_id)
 
-    github_repo_id = github_repo_data["id"]
+    # Accept both the flat API request shape ({"github_repo_id": ..., "owner": "octo"})
+    # and GitHub's raw repo shape ({"id": ..., "owner": {"login": "octo"}}).
+    github_repo_id = github_repo_data.get("github_repo_id") or github_repo_data.get("id")
+    owner = github_repo_data.get("owner", "")
+    if isinstance(owner, dict):
+        owner = owner.get("login", "")
+
     existing = await db.scalar(
         select(Repo).where(
             Repo.workspace_id == workspace_id,
@@ -65,7 +71,7 @@ async def attach_repo(
         id=new_uuid(),
         workspace_id=workspace_id,
         github_repo_id=github_repo_id,
-        owner=github_repo_data.get("owner", {}).get("login", ""),
+        owner=owner,
         name=github_repo_data.get("name", ""),
         full_name=github_repo_data.get("full_name", ""),
         is_private=github_repo_data.get("private", False),
