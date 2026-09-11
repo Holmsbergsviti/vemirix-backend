@@ -46,8 +46,15 @@ class AIEngine:
     """Orchestrates all AI reasoning tasks for a completed scan."""
 
     def __init__(self, provider_name: str | None = None) -> None:
-        self._provider = get_provider(provider_name)
         self._model_profile = settings.ai_default_model_profile
+        try:
+            self._provider = get_provider(provider_name)
+        except Exception as e:
+            # No API key configured (or the client failed to initialize). AI is
+            # optional: the scan still completes with scanner findings + a
+            # deterministic risk score, just without AI-written narrative.
+            logger.warning("AI provider unavailable; continuing without AI", error=str(e))
+            self._provider = None
 
     async def run(
         self,
@@ -60,6 +67,17 @@ class AIEngine:
         # 1. Compute risk score (deterministic, no AI call)
         breakdown = compute_risk_score(findings)
         logger.info("Risk score computed", score=breakdown.score, label=breakdown.label)
+
+        # No AI provider configured — return scanner-only result.
+        if self._provider is None:
+            return AnalysisResult(
+                findings=findings,
+                breakdown=breakdown,
+                executive_summary=None,
+                explanations={},
+                fix_plan=None,
+                usage=usage,
+            )
 
         # 2. Executive summary
         exec_summary = None
