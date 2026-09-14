@@ -4,6 +4,13 @@ API documentation (internal).
 Purpose:
 - Lists key endpoints, request/response shapes, and auth requirements.
 - Helps keep frontend/backend aligned and avoids guesswork.
+
+IMPORTANT: this file is the contract the web frontend is built against
+(vemirix-frontend/src/lib/api/types.ts mirrors it). If you change a response
+shape, change it here in the same commit — a drifted doc is worse than none,
+because the client is written from it.
+
+Last verified against the code: 12.09.2026.
 -->
 
 # Vemirix API Reference
@@ -15,9 +22,32 @@ All protected endpoints require:
 Authorization: Bearer <access_token>
 ```
 
+Access tokens expire after 30 minutes; refresh tokens after 30 days.
+
 ---
 
 ## Auth
+
+Register, login and the GitHub callback all return the **same** `AuthResponse`
+envelope — the user object comes with the tokens, so a client does not need a
+follow-up `/users/me` call on sign-in.
+
+```json
+{
+  "user": {
+    "id": "uuid",
+    "email": "user@example.com",
+    "display_name": "Alice",
+    "avatar_url": null
+  },
+  "tokens": {
+    "access_token": "...",
+    "refresh_token": "...",
+    "token_type": "bearer"
+  },
+  "is_new": false
+}
+```
 
 ### `POST /auth/register`
 Register with email + password. Creates a personal workspace automatically.
@@ -26,10 +56,9 @@ Register with email + password. Creates a personal workspace automatically.
 ```json
 { "email": "user@example.com", "password": "SecurePass1!", "display_name": "Alice" }
 ```
-**Response `201`:**
-```json
-{ "id": "uuid", "email": "user@example.com", "display_name": "Alice" }
-```
+`password` is 8–128 characters. `display_name` is optional, max 200 characters.
+
+**Response `201`:** `AuthResponse` with `is_new: true`. The caller is signed in.
 
 ---
 
@@ -38,48 +67,61 @@ Register with email + password. Creates a personal workspace automatically.
 ```json
 { "email": "user@example.com", "password": "SecurePass1!" }
 ```
-**Response `200`:**
+**Response `200`:** `AuthResponse`.
+
+---
+
+### `POST /auth/refresh`
+Exchange a refresh token for a new pair.
+
+**Body:**
+```json
+{ "refresh_token": "..." }
+```
+**Response `200`:** a bare token pair — **not** an `AuthResponse`:
 ```json
 { "access_token": "...", "refresh_token": "...", "token_type": "bearer" }
 ```
 
 ---
 
-### `POST /auth/refresh`
-Exchange a refresh token for a new access token.
+### `GET /auth/github/authorize`
+Returns the GitHub consent URL as **JSON**. It does not redirect — the client is
+responsible for navigating the browser to `url`.
 
-**Body:**
+**Response `200`:**
 ```json
-{ "refresh_token": "..." }
+{ "url": "https://github.com/login/oauth/authorize?...", "state": "..." }
 ```
-**Response `200`:** same shape as login.
+
+### `GET /auth/github/callback?code=...`
+Completes the handshake.
+
+**Response `200`:** `AuthResponse`, with `is_new: true` on first sign-in.
 
 ---
 
-### `GET /auth/github/authorize`
-Redirects to GitHub OAuth consent page.
-
-### `GET /auth/github/callback?code=...`
-Handles GitHub OAuth callback. Returns token pair.
-
 ### `POST /auth/logout`
-Invalidates the refresh token (requires auth).
+**Response `204`.**
+
+> **Known limitation.** JWTs are stateless here and this endpoint does **not**
+> invalidate the refresh token — the client discarding its tokens is what ends
+> the session. A server-side revocation list is a tracked v1.x item
+> (`ROADMAP.md`, Security hardening).
 
 ---
 
 ## Users
 
 ### `GET /users/me`
-Returns the current authenticated user.
-
 **Response `200`:**
 ```json
 { "id": "uuid", "email": "...", "display_name": "...", "avatar_url": null }
 ```
+`email`, `display_name` and `avatar_url` are all nullable — a GitHub account
+with a private email address has no email on record.
 
 ### `PATCH /users/me`
-Update display name or avatar.
-
 **Body (all optional):**
 ```json
 { "display_name": "New Name", "avatar_url": "https://..." }
@@ -89,11 +131,26 @@ Update display name or avatar.
 
 ## GitHub
 
-### `GET /github/repos`
-Lists all GitHub repos accessible to the authenticated user.
-Requires GitHub OAuth connection.
+### `GET /github/repos?page=1&per_page=50`
+Lists GitHub repos accessible to the authenticated user. Requires a connected
+GitHub identity; returns `404` if the user has never authorized GitHub.
 
-**Response `200`:** array of GitHub repo objects.
+**Response `200`:** array of
+```json
+{
+  "id": 12345678,
+  "name": "hello-world",
+  "full_name": "octocat/hello-world",
+  "private": false,
+  "default_branch": "main",
+  "description": "...",
+  "clone_url": "https://github.com/octocat/hello-world.git",
+  "updated_at": "2026-01-01T12:00:00Z"
+}
+```
+
+> There is **no nested `owner` object**. The owner login is the first segment of
+> `full_name`.
 
 ---
 
@@ -102,23 +159,36 @@ Requires GitHub OAuth connection.
 ### `GET /workspaces`
 List all workspaces the user is a member of.
 
+**Response `200`:** array of
+```json
+{ "id": "uuid", "name": "Personal", "slug": "personal", "type": "personal", "role": "owner" }
+```
+`type`: `personal` | `org`. `role`: `owner` | `admin` | `member`, nullable.
+
 ### `GET /workspaces/{workspace_id}`
-Get a single workspace.
+Get a single workspace. Same shape.
 
 ### `GET /workspaces/{workspace_id}/members`
-List workspace members and their roles.
+**Response `200`:** array of
+```json
+{ "user_id": "uuid", "email": "user@example.com", "display_name": "Alice", "role": "member" }
+```
+No avatar is returned here. `email` and `display_name` are nullable.
 
 ### `POST /workspaces/{workspace_id}/members`
 Invite a member by email.
 
 **Body:**
 ```json
-{ "email": "user@example.com", "role": "member" }
+{ "user_email": "user@example.com", "role": "member" }
 ```
-Roles: `owner` | `admin` | `member`
+> The field is `user_email`, not `email`. `role` must be `admin` or `member` —
+> `owner` cannot be granted through this endpoint.
 
 ### `PATCH /workspaces/{workspace_id}/members/{user_id}`
 Update a member's role (owner/admin only).
+
+**Body:** `{ "role": "admin" }` — again, `admin` or `member` only.
 
 ---
 
@@ -126,6 +196,27 @@ Update a member's role (owner/admin only).
 
 ### `GET /workspaces/{workspace_id}/repos`
 List all repos attached to this workspace.
+
+**Response `200`:** array of
+```json
+{
+  "id": "uuid",
+  "workspace_id": "uuid",
+  "github_repo_id": 12345678,
+  "full_name": "octocat/hello-world",
+  "owner": "octocat",
+  "name": "hello-world",
+  "is_private": false,
+  "default_branch": "main",
+  "description": "..."
+}
+```
+
+> Two things clients get wrong here:
+> - the response field is **`is_private`**, while the attach request below sends
+>   **`private`**;
+> - there is **no** `created_at`, and **no** last-scan or risk-score field. Last
+>   scan information comes from the scan-history endpoint below.
 
 ### `POST /workspaces/{workspace_id}/repos`
 Attach a GitHub repo to the workspace.
@@ -138,19 +229,43 @@ Attach a GitHub repo to the workspace.
   "name": "hello-world",
   "full_name": "octocat/hello-world",
   "private": false,
-  "default_branch": "main"
+  "default_branch": "main",
+  "description": "...",
+  "clone_url": "https://github.com/octocat/hello-world.git"
 }
 ```
-**Response `201`:** repo object.
+`private`, `default_branch`, `description` and `clone_url` are optional.
+
+**Response `201`:** repo object (as above).
 
 ### `GET /workspaces/{workspace_id}/repos/{repo_id}`
 Get a single attached repo.
 
 ### `DELETE /workspaces/{workspace_id}/repos/{repo_id}`
-Detach a repo from the workspace (does not delete scans).
+**Response `204`.** Detaches the repo; scans and reports are preserved.
 
 ### `GET /workspaces/{workspace_id}/repos/{repo_id}/scans`
-Get scan history for a repo.
+Scan history for a repo, newest first.
+
+**Response `200`:** array of a **reduced** scan shape:
+```json
+{
+  "id": "uuid",
+  "status": "succeeded",
+  "risk_score": 72,
+  "findings_count": 5,
+  "critical_count": 1,
+  "high_count": 2,
+  "commit_hash": "abc1234",
+  "branch": "main",
+  "created_at": "2026-01-01T11:59:50Z"
+}
+```
+
+> This is **not** the same shape as `GET /scans/{id}`. It omits `repo_id`,
+> `mode`, `started_at`, `finished_at`, `error_message` and the medium/low/info
+> counts. Fetch the scan by id when you need durations or a full severity
+> breakdown.
 
 ---
 
@@ -163,9 +278,9 @@ Create and enqueue a new scan job.
 ```json
 { "repo_id": "uuid", "mode": "safe" }
 ```
-Modes: `safe` (default) | `aggressive` (future)
+Modes: `safe` (default) | `aggressive` (reserved; not implemented in v1)
 
-**Response `202`:** scan job object with `status: "pending"`.
+**Response `202`:** full scan job with `status: "queued"`.
 
 ### `GET /scans/{scan_id}`
 Poll scan status.
@@ -175,28 +290,38 @@ Poll scan status.
 {
   "id": "uuid",
   "repo_id": "uuid",
-  "status": "completed",
+  "status": "succeeded",
   "mode": "safe",
   "risk_score": 72,
   "findings_count": 5,
   "critical_count": 1,
   "high_count": 2,
+  "medium_count": 1,
+  "low_count": 1,
+  "info_count": 0,
   "commit_hash": "abc1234",
   "branch": "main",
-  "started_at": "2024-01-01T12:00:00Z",
-  "finished_at": "2024-01-01T12:03:12Z",
+  "started_at": "2026-01-01T12:00:00Z",
+  "finished_at": "2026-01-01T12:03:12Z",
   "error_message": null,
-  "created_at": "2024-01-01T11:59:50Z"
+  "created_at": "2026-01-01T11:59:50Z"
 }
 ```
 
-Statuses: `pending` → `running` → `completed` | `failed` | `cancelled`
+**Statuses:** `queued` → `running` → `succeeded` | `failed` | `cancelled`
+
+> The terminal success value is **`succeeded`**, and the initial value is
+> **`queued`** (`app/models/scan_job.py :: ScanStatus`). Not `pending` /
+> `completed`.
+
+`risk_score` is null until the scan succeeds. The count fields are integers and
+default to `0` — they are never null.
 
 ### `POST /scans/{scan_id}/cancel`
-Cancel a pending or running scan.
+Cancel a queued or running scan. **Response `200`:** the updated scan job.
 
 ### `GET /scans/{scan_id}/findings`
-Get all findings for a completed scan.
+Get all findings for a scan.
 
 **Response `200`:** array of finding objects:
 ```json
@@ -223,38 +348,55 @@ Get all findings for a completed scan.
 ```
 
 Severity values: `critical` | `high` | `medium` | `low` | `info`
-Categories: `secrets` | `deps` | `sast`
+Categories: `secrets` | `dependencies` | `sast` | `configuration` | `auth` | `other`
+
+> The `Finding` model also has `suppressed` and `suppressed_reason` columns, but
+> `FindingOut` does not currently return them. They surface when the finding
+> lifecycle work lands (`ROADMAP.md`, v1.x).
 
 ### `GET /scans/{scan_id}/report`
 Download the PDF security report.
 
-- **S3 backend:** returns `302` redirect to a presigned URL (valid 1 hour).
+- **S3 backend:** `302` redirect to a presigned URL (valid 1 hour).
 - **Local backend:** returns the PDF file directly.
+- `404` if the scan has no `pdf_path` yet.
 
 ---
 
 ## Usage
 
 ### `GET /workspaces/{workspace_id}/usage`
-Get AI token usage summary for the workspace (owner/admin only).
+AI token usage for the workspace (owner/admin only; `403` otherwise).
 
 **Response `200`:**
 ```json
 {
-  "total_prompt_tokens": 45000,
-  "total_completion_tokens": 12000,
-  "total_cost_usd": 0.42,
-  "by_provider": { "openai": { ... }, "anthropic": { ... } },
-  "by_task": { "explain_finding": { ... }, "executive_summary": { ... } }
+  "workspace_id": "uuid",
+  "by_task": [
+    {
+      "provider": "anthropic",
+      "task_name": "explain_finding",
+      "calls": 231,
+      "prompt_tokens": 288900,
+      "completion_tokens": 79400,
+      "total_tokens": 368300
+    }
+  ],
+  "total_calls": 368,
+  "total_tokens": 708120
 }
 ```
+
+> `by_task` is a **flat list** grouped by (provider, task_name) — not a nested
+> object, and not keyed by provider. There is **no cost field**: the API meters
+> tokens and calls but does not price them.
 
 ---
 
 ## Health
 
 ### `GET /health`
-No auth required.
+No auth required. Note: this is at the root, **not** under `/api/v1`.
 
 **Response `200`:**
 ```json
@@ -270,6 +412,9 @@ All errors follow this shape:
 { "detail": "Human-readable error message" }
 ```
 
+FastAPI request-validation failures (`422`) instead return `detail` as a list of
+`{loc, msg, type}` objects.
+
 | HTTP Status | Meaning |
 |---|---|
 | `400` | Validation error |
@@ -277,5 +422,17 @@ All errors follow this shape:
 | `403` | Forbidden (insufficient role) |
 | `404` | Resource not found |
 | `409` | Conflict (e.g. duplicate email) |
+| `422` | Request body failed schema validation |
 | `429` | Rate limit exceeded |
 | `500` | Internal server error |
+
+---
+
+## Clients
+
+- **Web UI** — [`vemirix-frontend`](https://github.com/Holmsbergsviti/vemirix-frontend).
+  `src/lib/api/types.ts` mirrors every shape above; `src/lib/api/endpoints.ts`
+  has one function per endpoint. Change the types file first when this document
+  changes, and the compiler will point at the screens that need updating.
+- **Interactive OpenAPI** — served at `/docs` when `APP_ENV=development`,
+  disabled in production by design.

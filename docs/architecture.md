@@ -153,6 +153,26 @@ The template uses Vemirix dark-theme branding and includes:
 
 ---
 
+## Clients
+
+The API is the product surface; everything else is a client of it.
+
+| Client | Repo | Notes |
+|---|---|---|
+| Web UI | [`vemirix-frontend`](https://github.com/Holmsbergsviti/vemirix-frontend) | Next.js 15. Marketing site is static; the `/app` subtree is client-rendered, because auth is a bearer token held in the browser and there is no server session to prerender behind. |
+| OpenAPI / Swagger | built in | `/docs`, enabled only when `APP_ENV=development`. |
+| CI, scripts | — | Same endpoints, same bearer token. |
+
+`docs/api.md` is the contract. The frontend's `src/lib/api/types.ts` mirrors it,
+so a change to any `*Out` model needs the doc updated in the same commit.
+
+**CORS.** `CORS_ORIGINS` must list the frontend's origin. It defaults to
+`http://localhost:3000,http://localhost:5173`, which already covers a local
+Next.js dev server; a deployed frontend needs its origin added, and
+`FRONTEND_URL` set.
+
+---
+
 ## Configuration
 
 All config lives in `app/core/config.py` (pydantic-settings).

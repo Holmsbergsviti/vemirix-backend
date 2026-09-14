@@ -6,7 +6,8 @@ Vemirix scans Python GitHub repositories, produces high-confidence findings, sco
 the repo's risk 0–100, and generates a clean, prioritized security report — without
 drowning developers in noise.
 
-> **Status:** v1 — live and running in production. Backend/API only (no web UI yet).
+> **Status:** v1 — live and running in production, with a web UI in
+> [`vemirix-frontend`](https://github.com/Holmsbergsviti/vemirix-frontend).
 > See [`ROADMAP.md`](ROADMAP.md) for what's next.
 
 ---
@@ -34,6 +35,22 @@ sort real risks from noise. Vemirix focuses on the opposite:
 | **AI reasoning (optional)** | Executive summary, per-finding explanations, and an ordered fix plan via OpenAI or Anthropic. Degrades gracefully when no key is set. |
 | **Reports** | Jinja2 + WeasyPrint PDF, stored locally or on S3 / Cloudflare R2 with presigned download URLs. |
 | **Platform** | GitHub OAuth + email/password auth, personal & org workspaces with roles, repo linking, async scan jobs, scan history, AI-usage metering. |
+
+---
+
+## Repositories
+
+Vemirix is two repos with the HTTP API as the seam between them:
+
+| Repo | Contents | Deploys to |
+|---|---|---|
+| **`vemirix-backend`** (this one) | FastAPI API, ARQ worker, scanners, AI layer, PDF reports | Railway / Render |
+| [**`vemirix-frontend`**](https://github.com/Holmsbergsviti/vemirix-frontend) | Next.js web app — marketing site + product dashboard | Vercel |
+
+[`docs/api.md`](docs/api.md) is the contract. The frontend's
+`src/lib/api/types.ts` mirrors it shape for shape, so **any change to a response
+model here means an update to `docs/api.md` in the same commit** — the client is
+written from that document.
 
 ---
 
@@ -124,7 +141,7 @@ All endpoints are under `/api/v1`. Authenticate, link a repo, start a scan, read
 3. `GET  /github/repos` → pick a repo.
 4. `POST /workspaces/{workspace_id}/repos` → attach it; returns a repo `id`.
 5. `POST /scans` → `{ "repo_id": "...", "mode": "safe" }` → returns a scan `id`.
-6. `GET  /scans/{scan_id}` → poll until `status: "succeeded"`.
+6. `GET  /scans/{scan_id}` → poll until `status: "succeeded"` (`queued` → `running` → `succeeded` | `failed` | `cancelled`).
 7. `GET  /scans/{scan_id}/findings` → results.
 8. `GET  /scans/{scan_id}/report` → PDF (requires object storage configured).
 
@@ -189,6 +206,11 @@ report a vulnerability.
 
 Continuous scanning, CI/CD integration, an agentic AI security layer, and
 authorized dynamic testing — see [`ROADMAP.md`](ROADMAP.md).
+
+The frontend is already shaped for the Phase v3 triage agent: `Finding` carries
+optional `agent_verdict` / `agent_rationale` / `agent_confidence` fields that the
+UI renders when present and ignores when absent, so shipping them from here is
+an additive change.
 
 ## Maintainer
 

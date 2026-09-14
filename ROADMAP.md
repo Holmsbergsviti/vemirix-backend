@@ -12,6 +12,19 @@ Vemirix's own IP.
 
 ---
 
+## Repositories
+
+| Repo | Contents | Deploy target |
+|---|---|---|
+| `vemirix-backend` | FastAPI API, ARQ worker, scanners, AI layer, PDF reports | Railway / Render |
+| [`vemirix-frontend`](https://github.com/Holmsbergsviti/vemirix-frontend) | Next.js web app — marketing site + product dashboard | Vercel |
+
+Split deliberately: independent deploys, separate CI, separate dependency trees.
+[`docs/api.md`](docs/api.md) is the contract between them, and the frontend's
+`src/lib/api/types.ts` mirrors it.
+
+---
+
 ## Guiding principles
 
 1. **Signal over noise.** Every release should raise precision (fewer false positives) before it adds surface area. A tool developers mute has failed.
@@ -36,6 +49,53 @@ The static-analysis SaaS, live in production:
 
 ---
 
+## Phase v1.5 — Web UI ✅ (shipped 12.09.2026)
+
+[`vemirix-frontend`](https://github.com/Holmsbergsviti/vemirix-frontend) —
+Next.js 15 (App Router) + TypeScript + Tailwind v4, dark security-console theme.
+Previously listed under Phase v5; pulled forward because an API-only product is
+unshowable.
+
+**Marketing site (static):** landing, how-it-works (the six-stage pipeline, plus
+a section on where the agent fits and where it does not), pricing with an honest
+FAQ, security posture including *stated known limitations*, and an API reference.
+
+**Dashboard (client-rendered, auth-guarded):** email/password and GitHub OAuth
+sign-in · workspace switcher · repository list, attach-from-GitHub and detach ·
+scan launch with live polling and a stage indicator · **findings triage** with
+severity/category/search filters and a keyboard-driven detail drawer (`j`/`k`/
+`Esc`) · PDF report download · AI usage · settings and members.
+
+Runs with zero configuration in a demo mode backed by fixtures, so the product
+is demonstrable and deployable before the API is public.
+
+**Contract corrections made while building it.** `docs/api.md` had drifted from
+the code in several places; the code won and the doc was rewritten. Worth
+knowing because anything written against the old doc is wrong:
+
+| Documented | Actual |
+|---|---|
+| statuses `pending` → `completed` | **`queued` → `running` → `succeeded`** \| `failed` \| `cancelled` |
+| `/auth/login` returns a token pair | returns `AuthResponse` — `{ user, tokens, is_new }` |
+| `/auth/github/authorize` redirects | returns `{ url, state }` as JSON; the client navigates |
+| `/auth/logout` invalidates the refresh token | stateless; it does not (tracked below) |
+| repo field `private`, has `created_at` | **`is_private`**, plus `description`; no timestamps, no last-scan fields |
+| GitHub repos have `owner.login` | no owner object — split it out of `full_name` |
+| invite body `email` | **`user_email`**; role is `admin` \| `member` only |
+| usage has `by_provider` and `total_cost_usd` | flat `by_task` list of (provider, task); **no cost field** |
+| scan history = the full scan shape | a **reduced** shape: no `repo_id`, `mode`, `started_at`, `finished_at` or medium/low/info counts |
+
+Two of these are worth fixing in the API rather than absorbing in the client:
+
+- [ ] **`RepoOut` has no last-scan information**, so the dashboard issues one
+  scan-history request per repository to render a list. A `last_scan` embed on
+  `RepoOut` would remove the N+1.
+- [ ] **Two different `ScanJobOut` classes** exist under the same name, in
+  `scans.py` and `repos.py`. Renaming the reduced one `ScanJobSummaryOut` would
+  stop it reading as an accident.
+
+---
+
 ## Phase v1.x — Hardening & Signal (near-term)
 
 Small, high-leverage improvements on the existing base.
@@ -44,7 +104,7 @@ Small, high-leverage improvements on the existing base.
 - [ ] **Activate the AI layer in prod** — provider keys + prompt tuning; cache explanations by fingerprint.
 - [ ] **Report delivery** — finish S3/R2 wiring; signed, expiring download links.
 - [ ] **Security hardening** (from `SECURITY.md`): encrypt GitHub tokens at rest (KMS/envelope), JWT revocation list on logout, per-endpoint rate limiting.
-- [ ] **Finding lifecycle** — suppressions, "won't fix", and a per-repo baseline so rescans only surface *new* issues.
+- [ ] **Finding lifecycle** — suppressions, "won't fix", and a per-repo baseline so rescans only surface *new* issues. The `Finding` model already has `suppressed` / `suppressed_reason` columns that `FindingOut` does not return; the UI already renders a Suppress control, disabled, waiting on this.
 - [ ] **More scanners** — IaC/Dockerfile checks, `.env`/config misconfig, license flags.
 - [ ] **Quality harness** — benchmark repos with labeled findings; track precision/recall and false-positive rate release over release.
 
@@ -91,6 +151,20 @@ ready LLM. The model plans; Vemirix gives it the tools, the context, and the rai
 
 **Foundations this needs:** a typed tool interface, a plan-execute loop with step limits and cost budgets, an **evaluation harness** (agent decisions scored against labeled data), and prompt/version pinning so behavior is reproducible.
 
+**The frontend is already shaped for this,** so wiring the agent should be
+additive rather than a redesign:
+
+- `Finding` in `src/lib/api/types.ts` carries optional `agent_verdict`,
+  `agent_rationale` and `agent_confidence`. The findings table renders a verdict
+  chip when they are present and stays silent when absent — adding them to
+  `FindingOut` breaks nothing.
+- `/app/agent` already states the intended tool interface and the guardrails,
+  and reserves the layout for the run trace: plan → act → observe, with the
+  budget spent at each step.
+- Model output is rendered through an escaping helper. Repository-derived text
+  is attacker-influenced, so prompt injection is treated as a live threat now,
+  not a Phase v4 concern.
+
 ---
 
 ## Phase v4 — Authorized Dynamic & Offensive Testing
@@ -122,7 +196,7 @@ the authority to permit an action.
 - **Enterprise** — SSO/SAML, fine-grained RBAC, audit exports, self-host/on-prem, SOC 2.
 - **Billing & plans**; usage metering (already recorded per scan) drives quotas.
 - **Agent skill marketplace** — pluggable tools/rules; bring-your-own-model.
-- **Frontend** — the web UI (the current product is API-only); dashboards, finding triage, and report viewing.
+- ~~**Frontend**~~ — shipped in Phase v1.5.
 
 ---
 
