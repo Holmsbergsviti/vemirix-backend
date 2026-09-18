@@ -1,0 +1,180 @@
+{
+  "summary": {
+    "true_positives": 9,
+    "false_negatives": 1,
+    "false_positives": 7,
+    "duplicates": 5,
+    "unlabelled": 0,
+    "reported_total": 21,
+    "precision": 0.5625,
+    "recall": 0.9,
+    "f1": 0.6923,
+    "reports_per_issue": 2.33,
+    "severity_mismatches": [
+      {
+        "label_id": "sql-injection",
+        "expected": "high",
+        "reported": "medium",
+        "delta": -1
+      },
+      {
+        "label_id": "request-without-timeout",
+        "expected": "low",
+        "reported": "medium",
+        "delta": 1
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case": "sast_real",
+      "reported_total": 6,
+      "expected_total": 6,
+      "true_positives": 6,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_traps",
+      "reported_total": 3,
+      "expected_total": 0,
+      "true_positives": 0,
+      "false_negatives": [],
+      "false_positives": [
+        {
+          "trap_id": "vendored-subprocess",
+          "title": "subprocess_popen_with_shell_equals_true (B602)",
+          "scanner": "sast",
+          "severity": "high",
+          "file": "vendor/bundled.py",
+          "line": 6,
+          "why_wrong": "Vendored third-party code. Not the team's to fix, and excluded by the same policy that excludes node_modules."
+        },
+        {
+          "trap_id": "safe-subprocess-argv",
+          "title": "start_process_with_partial_path (B607)",
+          "scanner": "sast",
+          "severity": "low",
+          "file": "app/safe.py",
+          "line": 15,
+          "why_wrong": "subprocess.run with an argument list is the CORRECT form. Flagging it punishes the fix."
+        },
+        {
+          "trap_id": "safe-subprocess-argv",
+          "title": "subprocess_without_shell_equals_true (B603)",
+          "scanner": "sast",
+          "severity": "low",
+          "file": "app/safe.py",
+          "line": 15,
+          "why_wrong": "subprocess.run with an argument list is the CORRECT form. Flagging it punishes the fix."
+        }
+      ],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "secrets_live",
+      "reported_total": 8,
+      "expected_total": 4,
+      "true_positives": 3,
+      "false_negatives": [
+        {
+          "id": "rsa-private-key",
+          "file": "app/keys.pem",
+          "line": 1,
+          "category": "secrets",
+          "severity": "critical",
+          "note": "Private key block committed to the repository."
+        }
+      ],
+      "false_positives": [],
+      "duplicates": [
+        {
+          "label_id": "github-pat",
+          "title": "Generic password in assignment detected",
+          "scanner": "secrets",
+          "file": "app/config.py",
+          "line": 7
+        },
+        {
+          "label_id": "stripe-live-key",
+          "title": "High-entropy string (possible secret)",
+          "scanner": "secrets",
+          "file": "app/config.py",
+          "line": 6
+        },
+        {
+          "label_id": "github-pat",
+          "title": "High-entropy string (possible secret)",
+          "scanner": "secrets",
+          "file": "app/config.py",
+          "line": 7
+        },
+        {
+          "label_id": "stripe-live-key",
+          "title": "hardcoded_password_string (B105)",
+          "scanner": "sast",
+          "file": "app/config.py",
+          "line": 6
+        },
+        {
+          "label_id": "github-pat",
+          "title": "hardcoded_password_string (B105)",
+          "scanner": "sast",
+          "file": "app/config.py",
+          "line": 7
+        }
+      ],
+      "unlabelled": []
+    },
+    {
+      "case": "secrets_traps",
+      "reported_total": 4,
+      "expected_total": 0,
+      "true_positives": 0,
+      "false_negatives": [],
+      "false_positives": [
+        {
+          "trap_id": "test-fixture-stripe",
+          "title": "Stripe Secret Key detected",
+          "scanner": "secrets",
+          "severity": "critical",
+          "file": "tests/test_billing.py",
+          "line": 3,
+          "why_wrong": "sk_test_ (explicitly test mode), in a tests/ directory, named FAKE_STRIPE_KEY. Three independent signals it is not live."
+        },
+        {
+          "trap_id": "test-fixture-stripe",
+          "title": "GitHub Personal Access Token detected",
+          "scanner": "secrets",
+          "severity": "critical",
+          "file": "tests/test_billing.py",
+          "line": 4,
+          "why_wrong": "sk_test_ (explicitly test mode), in a tests/ directory, named FAKE_STRIPE_KEY. Three independent signals it is not live."
+        },
+        {
+          "trap_id": "test-fixture-stripe",
+          "title": "Generic password in assignment detected",
+          "scanner": "secrets",
+          "severity": "high",
+          "file": "tests/test_billing.py",
+          "line": 4,
+          "why_wrong": "sk_test_ (explicitly test mode), in a tests/ directory, named FAKE_STRIPE_KEY. Three independent signals it is not live."
+        },
+        {
+          "trap_id": "test-fixture-stripe",
+          "title": "High-entropy string (possible secret)",
+          "scanner": "secrets",
+          "severity": "medium",
+          "file": "tests/test_billing.py",
+          "line": 3,
+          "why_wrong": "sk_test_ (explicitly test mode), in a tests/ directory, named FAKE_STRIPE_KEY. Three independent signals it is not live."
+        }
+      ],
+      "duplicates": [],
+      "unlabelled": []
+    }
+  ]
+}

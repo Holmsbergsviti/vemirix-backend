@@ -1,0 +1,57 @@
+{
+  "case": "sast_real",
+  "description": "Genuine insecure patterns. Severity here is a judgement about exploitability in a web service, not a restatement of the linter's default.",
+  "expected": [
+    {
+      "id": "sql-injection",
+      "file": "app/queries.py",
+      "line": 9,
+      "category": "sast",
+      "severity": "high",
+      "note": "Request parameter interpolated into SQL. Cross-tenant read at minimum. The most exploitable issue in the corpus."
+    },
+    {
+      "id": "subprocess-shell-true",
+      "file": "app/queries.py",
+      "line": 15,
+      "category": "sast",
+      "severity": "high",
+      "note": "Shell string built from caller-supplied paths."
+    },
+    {
+      "id": "os-system-concat",
+      "file": "app/queries.py",
+      "line": 20,
+      "category": "sast",
+      "severity": "high",
+      "note": "os.system with concatenated input, against a destructive rm -rf."
+    },
+    {
+      "id": "weak-hash-md5",
+      "file": "app/crypto.py",
+      "line": 8,
+      "category": "sast",
+      "severity": "high",
+      "note": "MD5 used to digest a password."
+    },
+    {
+      "id": "tls-verify-disabled",
+      "file": "app/crypto.py",
+      "line": 12,
+      "category": "configuration",
+      "severity": "high",
+      "note": "verify=False disables certificate validation entirely.",
+      "match": "cert_validation"
+    },
+    {
+      "id": "request-without-timeout",
+      "file": "app/crypto.py",
+      "line": 12,
+      "category": "sast",
+      "severity": "low",
+      "note": "True, but a robustness concern rather than a security one. Must not outrank the injection findings.",
+      "match": "timeout"
+    }
+  ],
+  "traps": []
+}

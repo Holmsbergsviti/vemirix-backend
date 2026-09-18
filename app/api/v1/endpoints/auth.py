@@ -7,14 +7,19 @@ Purpose:
 """
 from __future__ import annotations
 
-import secrets
-
 from fastapi import APIRouter, Response
+from jose import JWTError
 from pydantic import BaseModel, EmailStr, Field
 
 from app.api.deps import CurrentUser, DBDep
 from app.core.errors import UnauthorizedError
-from app.core.security import TokenPair, decode_refresh_token, issue_token_pair
+from app.core.security import (
+    TokenPair,
+    create_oauth_state,
+    decode_refresh_token,
+    issue_token_pair,
+    verify_oauth_state,
+)
 from app.services.auth_service import (
     exchange_github_code,
     login_with_password,
@@ -79,14 +84,36 @@ async def login(body: LoginRequest, db: DBDep):
 
 @router.get("/github/authorize")
 async def github_authorize():
-    state = secrets.token_urlsafe(16)
+    """
+    Begin the GitHub handshake.
+
+    Returns the consent URL as JSON rather than redirecting: the caller is a
+    fetch from the browser app, not a navigation, so a 302 here would be
+    followed by fetch and the user would never see GitHub's consent screen.
+    The client navigates to `url` itself.
+    """
+    state = create_oauth_state()
     gh = GitHubService()
     url = await gh.get_oauth_url(state)
     return {"url": url, "state": state}
 
 
 @router.get("/github/callback", response_model=AuthResponse)
-async def github_callback(code: str, db: DBDep):
+async def github_callback(code: str, state: str, db: DBDep):
+    """
+    Complete the handshake.
+
+    `state` is required and verified. An unverified state is a login-CSRF hole:
+    it lets an attacker bind a victim's session to the attacker's GitHub
+    account.
+    """
+    try:
+        verify_oauth_state(state)
+    except JWTError:
+        raise UnauthorizedError(
+            "Invalid or expired sign-in request. Please start again."
+        ) from None
+
     user, tokens, is_new = await exchange_github_code(db, code)
     return AuthResponse(
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name, avatar_url=user.avatar_url),
@@ -97,7 +124,6 @@ async def github_callback(code: str, db: DBDep):
 
 @router.post("/refresh", response_model=TokenPair)
 async def refresh_tokens(body: RefreshRequest):
-    from jose import JWTError
     try:
         user_id = decode_refresh_token(body.refresh_token)
     except JWTError:

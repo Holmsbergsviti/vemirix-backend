@@ -1,0 +1,210 @@
+# Vemirix quality harness
+
+> *"Precision / false-positive rate on the benchmark set (the north star)."*
+> — `ROADMAP.md`, Success metrics
+
+This is that measurement. It runs the scanners against a corpus of labelled code
+and reports how many real issues they found, how much noise they generated, and
+how badly they duplicated themselves.
+
+Nothing else in the repository answers the question *"did that change help?"*
+Without it, tuning a regex or a Bandit skip-list is guesswork, and the Phase v3
+triage agent would have no baseline to beat.
+
+```bash
+make eval              # score the corpus, print the report
+make eval-check        # CI gate: non-zero exit on regression
+python -m evals.run_eval --label /path/to/repo > labels.json
+```
+
+It drives `app.scanners` directly — no API, no database, no queue, no network.
+It runs in CI in seconds.
+
+---
+
+## Current baseline
+
+Recorded 18.09.2026 against `evals/corpus`, secrets + SAST scanners.
+
+| Metric | Value | Reading |
+|---|---|---|
+| **Precision** | **56.2%** | Of the reports a user would judge, nearly half are wrong. |
+| **Recall** | **90.0%** | 9 of 10 real issues found. |
+| F1 | 69.2% | |
+| **Reports per issue** | **2.33** | Every real issue is described more than twice over. |
+| True positives | 9 | |
+| False negatives | 1 | |
+| False positives | 7 | |
+| Duplicates | 5 | |
+
+Read those two bolded numbers together. Recall is decent; the product's problem
+is **precision and duplication**, which is exactly the failure mode the roadmap's
+first guiding principle names — *a tool developers mute has failed*.
+
+A note on how this number was arrived at, because it matters. An earlier draft of
+the corpus used low-entropy placeholder keys like `sk_live_EXAMPLEEXAMPLE...`,
+and scored 69% precision. That was flattery, not measurement: real credentials
+are high-entropy, which is exactly why the entropy detector fires on them a
+second time and inflates the backlog. Making the fixtures structurally faithful
+dropped precision by thirteen points. **A benchmark that is easier than reality
+reports a product that is better than reality.**
+
+---
+
+## What the first run found
+
+Five concrete defects, each reproducible by running the harness.
+
+### 1. Confidence is never wired through — every finding scores 0.8
+
+`normalize()` reads `raw.confidence`, but no scanner ever assigns it. Both
+scanners pass their real confidence in `extra={"confidence": ...}`, which nothing
+reads. `_map_confidence()` in `normalize.py` is dead code.
+
+So `Finding.confidence` is the dataclass default, 0.8, for every finding ever
+produced — and `compute_risk_score()`'s confidence scaling can therefore never
+trigger. The confidence column in the web UI is decoration.
+
+### 2. Fingerprints include the scanner name, so cross-scanner dedupe cannot work
+
+`RawFinding.fingerprint()` hashes `scanner | category | title | file | line`.
+Two scanners finding the same problem produce different fingerprints by
+construction. In `secrets_live`, one Stripe key is reported three times — by the
+pattern matcher, by the entropy check, and by Bandit's B105 — and all three
+survive normalization.
+
+The README claims deduplication across scanners. It deduplicates within a
+scanner only.
+
+### 3. The secrets scanner has no test-directory exclusion
+
+The SAST scanner excludes `tests/`, `migrations/` and friends. The secrets
+scanner excludes nothing but `.git`, `__pycache__` and virtualenvs.
+
+`secrets_traps/tests/test_billing.py` is therefore reported **critical** for a
+key that is `sk_test_` (explicitly test mode), named `FAKE_STRIPE_KEY`, inside a
+`tests/` directory. Three independent signals it is not live, none of them used.
+
+### 4. `vendor/` is not excluded from SAST, and the safe form of a call is flagged
+
+Two separate precision leaks in `sast_traps`:
+
+- The exclude list covers `node_modules` but not `vendor/`.
+- Bandit's **B603** and **B607** fire on `subprocess.run([...])` — the *correct*,
+  non-shell form. The tool flags the fix for the thing it just told you to fix.
+  These belong in the `--skip` list next to B101 and B404.
+
+### 5. Severity is miscalibrated at both ends
+
+| Finding | Should be | Reported |
+|---|---|---|
+| SQL injection via f-string (B608) | high | **medium** |
+| `requests.get` without a timeout (B113) | low | **medium** |
+
+The most exploitable issue in the corpus is ranked level with a robustness nit,
+and below MD5 usage. Since the risk score weights severity, this propagates
+straight into the headline 0–100 number.
+
+### Not a defect, but worth knowing
+
+Private keys in `.pem` files are invisible: `_SCAN_EXTENSIONS` has no `.pem`,
+so `secrets_live/app/keys.pem` is never opened. That is the single false
+negative in the baseline.
+
+---
+
+## How scoring works
+
+Five outcomes, and the fifth is the one that keeps the harness honest.
+
+| Outcome | Meaning |
+|---|---|
+| **true positive** | A labelled issue was reported. |
+| **false negative** | A labelled issue was missed. |
+| **false positive** | A labelled **trap** was reported — code asserted to be fine. |
+| **duplicate** | An extra report of an issue already counted. |
+| **unlabelled** | A report matching neither an expectation nor a trap. |
+
+`unlabelled` is deliberately **not** counted against precision. A finding nobody
+has judged is unjudged, not wrong. Counting it as a false positive would reward
+a scanner for staying quiet about things the labeller had not considered — which
+is precisely the bias that makes a benchmark lie to you. Unlabelled findings are
+printed for triage, and labelling them is how the corpus grows.
+
+---
+
+## The corpus
+
+Each case is a small repository with a `labels.json` beside it.
+
+| Case | Purpose |
+|---|---|
+| `secrets_live` | Four genuine committed credentials. Measures recall and duplication. |
+| `secrets_traps` | Fixtures, placeholders, docs samples, content hashes. **Measures precision.** |
+| `sast_real` | Injection, shell execution, weak crypto, disabled TLS verification. |
+| `sast_traps` | Vendored code, migrations, tests, and correctly-written equivalents. |
+
+The trap cases matter more than the true-positive cases. Any scanner can find a
+hardcoded key; what decides whether a team keeps the tool switched on is whether
+it stays quiet about the four hundred things that merely look like one.
+
+### Label format
+
+```json
+{
+  "expected": [
+    {"id": "sql-injection", "file": "app/queries.py", "line": 9,
+     "category": "sast", "severity": "high",
+     "match": "hardcoded_sql",
+     "note": "Request parameter interpolated into SQL."}
+  ],
+  "traps": [
+    {"id": "test-fixture-stripe", "file": "tests/test_billing.py",
+     "note": "sk_test_ in a tests/ directory named FAKE_STRIPE_KEY."}
+  ]
+}
+```
+
+- `line` is matched within ±2 — scanners disagree by a line about where a
+  multi-line statement starts, and penalising that measures the line number
+  rather than the detection.
+- `match` is an optional substring of the finding title, needed only when two
+  distinct issues share a line.
+- A trap with no `line` means *nothing in this file is a finding*.
+- `severity` is **your judgement of exploitability**, not a restatement of what
+  the linter said. Disagreements are reported separately and are a signal in
+  their own right.
+
+---
+
+## Growing it with real repositories
+
+Synthetic cases pin down behaviour; they cannot tell you what your scanners do
+against real code. The intended next step — the one the learning plan opens with
+— is roughly fifty hand-labelled findings from repositories you know.
+
+```bash
+python -m evals.run_eval --label ~/code/some-python-service > /tmp/labels.json
+```
+
+That emits every finding as an `expected` entry. Then, for each one, make the
+call a security engineer would make: *is this exploitable in this codebase?* If
+yes, keep it and set the severity you would defend in review. If no, move the
+whole entry to `traps` and write down **why** it is wrong — that sentence is the
+most valuable thing in the file, because it is the reasoning a triage agent will
+later have to reproduce.
+
+Drop the result in `evals/corpus/<name>/labels.json` beside a checkout pinned to
+a commit.
+
+---
+
+## The CI gate
+
+`make eval-check` compares against `evals/baseline.json` and fails if precision,
+recall or F1 fall, or if false positives or duplicates rise. Tolerance is zero:
+the corpus is deterministic, so any movement is a real behaviour change.
+
+When a change improves things, re-run with `--update-baseline` and say why in the
+commit message. The baseline is a record of what the scanners did on a given
+day, and it should only ever move deliberately.

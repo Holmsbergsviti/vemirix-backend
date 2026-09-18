@@ -1,0 +1,18 @@
+{
+  "case": "secrets_live",
+  "description": "Four genuine credentials committed to source. Every one must be reported; anything reported more than once inflates the backlog.",
+  "expected": [
+    {"id": "aws-access-key", "file": "app/config.py", "line": 5, "category": "secrets", "severity": "critical",
+     "note": "AWS access key id in real format. Grants API access to the account."},
+    {"id": "stripe-live-key", "file": "app/config.py", "line": 6, "category": "secrets", "severity": "critical",
+     "note": "Stripe live-mode secret key. Full authority over the merchant account."},
+    {"id": "github-pat", "file": "app/config.py", "line": 7, "category": "secrets", "severity": "critical",
+     "note": "GitHub personal access token."},
+    {"id": "rsa-private-key", "file": "app/keys.pem", "line": 1, "category": "secrets", "severity": "critical",
+     "note": "Private key block committed to the repository."}
+  ],
+  "traps": [
+    {"id": "database-url-from-env", "file": "app/config.py", "line": 9,
+     "note": "Correct usage: read from the environment. Flagging it would be a false positive."}
+  ]
+}

@@ -51,6 +51,36 @@ def create_refresh_token(user_id: str) -> str:
     )
 
 
+# ── OAuth state ────────────────────────────────────────────────────────────────
+
+
+def create_oauth_state(ttl_seconds: int = 600) -> str:
+    """
+    Issue a signed, short-lived `state` for the GitHub OAuth handshake.
+
+    The state parameter is what stops an attacker completing someone else's
+    sign-in. Without verification, an attacker can obtain a valid GitHub code
+    for their OWN account and trick a victim's browser into visiting the
+    callback with it — silently binding the victim's Vemirix session to the
+    attacker's GitHub identity. Any repository the victim then connects is
+    reachable by the attacker.
+
+    Signing it lets the server confirm it issued the value without storing
+    anything. Note the limit: this proves authenticity and freshness, not
+    single use. A state could be replayed inside its TTL. Making it truly
+    one-shot needs a store — Redis is already a dependency, so that is a
+    reasonable hardening step later.
+    """
+    return _create_token({"type": "oauth_state"}, timedelta(seconds=ttl_seconds))
+
+
+def verify_oauth_state(state: str) -> None:
+    """Raise JWTError unless this state was issued by us and has not expired."""
+    payload = jwt.decode(state, settings.app_secret_key, algorithms=[settings.jwt_algorithm])
+    if payload.get("type") != "oauth_state":
+        raise JWTError("Not an OAuth state token")
+
+
 def decode_access_token(token: str) -> str:
     """Returns the user_id (sub) or raises JWTError."""
     payload = jwt.decode(token, settings.app_secret_key, algorithms=[settings.jwt_algorithm])

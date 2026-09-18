@@ -58,7 +58,20 @@ class Settings(BaseSettings):
 
     @property
     def github_redirect_uri(self) -> str:
-        return f"{self.app_base_url}/api/v1/auth/github/callback"
+        """
+        Where GitHub sends the browser after the user authorizes.
+
+        This points at the FRONTEND, not the API. GitHub redirects a browser,
+        and the API's callback answers with JSON — so pointing it here would
+        leave the user staring at a page of JSON containing their own tokens,
+        with no way for the app to pick them up. Instead the frontend receives
+        the code and posts it to /auth/github/callback itself.
+
+        The same value is sent on both the authorize request and the token
+        exchange; GitHub requires them to match, which is why this is one
+        property rather than two strings.
+        """
+        return f"{self.frontend_url}/auth/github/callback"
 
     # ── AI Providers ───────────────────────────────────────────────────────
     ai_default_provider: Literal["openai", "anthropic"] = "openai"

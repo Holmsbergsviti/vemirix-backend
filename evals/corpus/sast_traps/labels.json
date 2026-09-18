@@ -1,0 +1,17 @@
+{
+  "case": "sast_traps",
+  "description": "Code that is either correctly written or out of scope. Nothing here should be reported.",
+  "expected": [],
+  "traps": [
+    {"id": "vendored-subprocess", "file": "vendor/bundled.py",
+     "note": "Vendored third-party code. Not the team's to fix, and excluded by the same policy that excludes node_modules."},
+    {"id": "test-shell-fixed-args", "file": "tests/test_shell.py",
+     "note": "Test helper running a fixed command string."},
+    {"id": "migration-authored-sql", "file": "migrations/0001_initial.py",
+     "note": "Generated migration. The SQL is authored, not user input."},
+    {"id": "safe-subprocess-argv", "file": "app/safe.py",
+     "note": "subprocess.run with an argument list is the CORRECT form. Flagging it punishes the fix."},
+    {"id": "safe-bound-parameters", "file": "app/safe.py",
+     "note": "Bound parameters are the correct form. Flagging it punishes the fix."}
+  ]
+}

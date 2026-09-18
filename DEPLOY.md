@@ -93,8 +93,23 @@ any AI keys, and the same `STORAGE_BACKEND` settings.
 3. `vemirix-api` → **Settings** → **Deploy** → **Health Check Path** = `/health`.
    (Leave the worker's health check blank — it has no HTTP server.)
 4. In your **GitHub OAuth app**, set:
-   - **Homepage URL** = your API URL
-   - **Authorization callback URL** = `<API URL>/api/v1/auth/github/callback`
+   - **Homepage URL** = your **frontend** URL (e.g. `https://vemirix.netlify.app`)
+   - **Authorization callback URL** = `<FRONTEND URL>/auth/github/callback`
+
+   > The callback points at the **frontend**, not the API. GitHub redirects a
+   > browser, and the API's callback answers with JSON — sending the browser
+   > there would leave the user looking at a page of JSON containing their own
+   > tokens, with no way for the app to collect them. The frontend receives the
+   > `code`, posts it to the API, and stores what comes back.
+   >
+   > The API builds this same URL from `FRONTEND_URL`, and sends it on both the
+   > authorize request and the token exchange — GitHub requires the two to
+   > match. So **`FRONTEND_URL` must be set correctly on the API service**, or
+   > sign-in fails with a redirect_uri mismatch.
+
+5. Set `CORS_ORIGINS` on the API to include the frontend origin, e.g.
+   `https://vemirix.netlify.app`. Without it every browser request fails with a
+   CORS error while working perfectly from curl.
 
 ## 6. (Recommended) Report storage via Cloudflare R2
 

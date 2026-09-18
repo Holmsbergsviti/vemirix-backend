@@ -86,16 +86,37 @@ Exchange a refresh token for a new pair.
 ---
 
 ### `GET /auth/github/authorize`
-Returns the GitHub consent URL as **JSON**. It does not redirect — the client is
-responsible for navigating the browser to `url`.
+Returns the GitHub consent URL as **JSON**. It does not redirect — the caller is
+a fetch from the browser app, so a 302 would be followed by fetch and the user
+would never see the consent screen. The client navigates to `url` itself.
 
 **Response `200`:**
 ```json
 { "url": "https://github.com/login/oauth/authorize?...", "state": "..." }
 ```
 
-### `GET /auth/github/callback?code=...`
-Completes the handshake.
+`state` is a signed, short-lived token (10 minutes). Keep it — the callback
+below requires it back.
+
+> The `redirect_uri` embedded in `url` points at the **frontend**
+> (`{FRONTEND_URL}/auth/github/callback`), not at this API. GitHub redirects a
+> browser; this API answers with JSON. The frontend receives the `code` and
+> posts it here.
+
+### `GET /auth/github/callback?code=...&state=...`
+Completes the handshake. **Both parameters are required.**
+
+`state` must be the value returned by `/auth/github/authorize`. It is verified
+for signature and expiry; a missing, forged or stale state returns `401`.
+
+> Why it is mandatory: without state verification an attacker can obtain a valid
+> GitHub code for their **own** account and induce a victim's browser to visit
+> the callback with it, binding the victim's Vemirix session to the attacker's
+> GitHub identity — and with it, to the attacker's repositories.
+>
+> Known limit: the state is signed and time-boxed but not single-use, so it can
+> be replayed inside its TTL. Making it one-shot needs a store; Redis is already
+> a dependency.
 
 **Response `200`:** `AuthResponse`, with `is_new: true` on first sign-in.
 
