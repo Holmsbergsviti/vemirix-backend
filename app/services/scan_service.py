@@ -4,21 +4,27 @@ Scan service.
 Purpose:
 - Create scan jobs, get status, list findings, cancel scans.
 - Enqueues the scan task to the ARQ worker queue.
+- Admission control: refuse work that exceeds the workspace's plan BEFORE any
+  of it is started.
 """
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.errors import ForbiddenError, NotFoundError, RateLimitError
+from app.core.config import settings
+from app.core.errors import ForbiddenError, NotFoundError, PlanLimitError, RateLimitError
 from app.core.logging import get_logger
+from app.core.plans import ScanBudget, get_budget
 from app.db.base import new_uuid
 from app.models.repo import Repo
 from app.models.scan_job import ScanJob, ScanStatus
+from app.models.user import GitHubIdentity
 from app.models.workspace import WorkspaceMember
+from app.services.github_service import GitHubService
 
 logger = get_logger(__name__)
 
@@ -38,6 +44,115 @@ async def _assert_repo_access(db: AsyncSession, repo_id: str, user_id: str) -> R
     return repo
 
 
+# ── Admission control ──────────────────────────────────────────────────────
+
+
+async def _resolve_github_token(db: AsyncSession, workspace_id: str) -> str | None:
+    """
+    Any workspace member's GitHub token.
+
+    Mirrors how the worker resolves a token for cloning: a repository attached
+    to a workspace is scannable by the workspace, so any member's grant will do.
+    """
+    members = await db.execute(
+        select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace_id)
+    )
+    for member in members.scalars():
+        identity = await db.scalar(
+            select(GitHubIdentity).where(GitHubIdentity.user_id == member.user_id)
+        )
+        if identity and identity.access_token:
+            return identity.access_token
+    return None
+
+
+async def _enforce_repo_size(db: AsyncSession, repo: Repo, budget: ScanBudget) -> None:
+    """
+    Refuse an oversized repository before anything is enqueued.
+
+    This is the highest-leverage limit in the system. Work refused costs
+    nothing; work started costs clone bandwidth, disk and scanner CPU even when
+    it is abandoned halfway. GitHub reports repository size on the repo object,
+    so the check is a single API call against a number we already know.
+
+    Deliberately fail-open: if the size cannot be determined — GitHub is down,
+    the token has been revoked, the response shape changed — the scan proceeds
+    and the reason is logged. An availability problem at GitHub must not become
+    an outage for a paying customer, and the per-scanner limits downstream
+    still bound the damage.
+    """
+    token = await _resolve_github_token(db, repo.workspace_id)
+    if not token:
+        logger.info("No GitHub token for workspace; skipping size check", repo_id=repo.id)
+        return
+
+    try:
+        async with GitHubService() as gh:
+            meta = await gh.get_repo(token, repo.owner, repo.name)
+        size_kb = int(meta.get("size") or 0)
+    except Exception as e:  # noqa: BLE001 — any failure here must not block the scan
+        logger.warning(
+            "Could not determine repository size; allowing scan",
+            repo_id=repo.id,
+            error=str(e),
+        )
+        return
+
+    if size_kb > budget.max_repo_kb:
+        logger.info(
+            "Scan refused: repository exceeds plan limit",
+            repo_id=repo.id,
+            size_kb=size_kb,
+            limit_kb=budget.max_repo_kb,
+            plan=budget.plan,
+        )
+        raise PlanLimitError(
+            f"{repo.full_name} is {size_kb / 1024:.0f} MB. The {budget.plan} plan "
+            f"scans repositories up to {budget.repo_limit_human}.",
+            detail={
+                "repo_size_kb": size_kb,
+                "limit_kb": budget.max_repo_kb,
+                "plan": budget.plan,
+            },
+        )
+
+
+async def _enforce_concurrency(db: AsyncSession, repo: Repo) -> None:
+    """
+    One scan at a time per repository, and a cap per workspace.
+
+    The per-workspace cap is what stops a queue-flooding pattern — free scans
+    are cheap individually and expensive in aggregate, and a full queue delays
+    paying customers.
+    """
+    active_here = await db.scalar(
+        select(ScanJob).where(
+            ScanJob.repo_id == repo.id,
+            ScanJob.status.in_([ScanStatus.QUEUED, ScanStatus.RUNNING]),
+        )
+    )
+    if active_here:
+        raise RateLimitError("A scan is already running for this repository.")
+
+    active_in_workspace = await db.scalar(
+        select(func.count(ScanJob.id))
+        .join(Repo, Repo.id == ScanJob.repo_id)
+        .where(
+            Repo.workspace_id == repo.workspace_id,
+            ScanJob.status.in_([ScanStatus.QUEUED, ScanStatus.RUNNING]),
+        )
+    )
+    limit = settings.max_concurrent_scans_per_workspace
+    if (active_in_workspace or 0) >= limit:
+        raise RateLimitError(
+            f"This workspace already has {limit} scans in progress. "
+            "Wait for one to finish, or cancel it."
+        )
+
+
+# ── Job lifecycle ──────────────────────────────────────────────────────────
+
+
 async def create_scan_job(
     db: AsyncSession,
     repo_id: str,
@@ -46,15 +161,12 @@ async def create_scan_job(
 ) -> ScanJob:
     repo = await _assert_repo_access(db, repo_id, user_id)
 
-    # Rate limit: max 3 active scans per workspace
-    active = await db.scalar(
-        select(ScanJob).where(
-            ScanJob.repo_id == repo_id,
-            ScanJob.status.in_(["queued", "running"]),
-        )
-    )
-    if active:
-        raise RateLimitError("A scan is already running for this repository.")
+    # Workspace.plan does not exist yet, so every workspace gets the configured
+    # default. When the column lands this becomes `workspace.plan`.
+    budget = get_budget(settings.default_plan)
+
+    await _enforce_concurrency(db, repo)
+    await _enforce_repo_size(db, repo, budget)
 
     job = ScanJob(
         id=new_uuid(),
@@ -75,7 +187,7 @@ async def create_scan_job(
         logger.error("Failed to enqueue scan", job_id=job.id, error=str(e))
         # Still return the job — operator can retry via queue
 
-    logger.info("Scan job created", job_id=job.id, repo_id=repo_id)
+    logger.info("Scan job created", job_id=job.id, repo_id=repo_id, plan=budget.plan)
     return job
 
 

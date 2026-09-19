@@ -5,13 +5,14 @@ Purpose:
 - Loads environment variables and app settings (DB URL, Redis URL, secrets, env mode).
 - Exposes a typed settings object used across the codebase.
 """
+import json
 import tempfile
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -97,14 +98,41 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 30
 
     # ── CORS origins ───────────────────────────────────────────────────────
-    cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
+    # `NoDecode` is load-bearing. Without it pydantic-settings treats any
+    # list[str] as a "complex" field and runs json.loads() on the raw
+    # environment value BEFORE field validators run — so the validator below
+    # never sees it, and CORS_ORIGINS=https://example.com raises SettingsError
+    # at import. That crashes the process before uvicorn binds, which on a
+    # platform health check looks like an unexplained deploy failure rather
+    # than a config error. Deploy hosts hand you a plain string, so a plain
+    # string has to be the form that works.
+    cors_origins: Annotated[list[str], NoDecode] = [
+        "http://localhost:3000",
+        "http://localhost:5173",
+    ]
 
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, v: str | list[str]) -> list[str]:
-        if isinstance(v, str):
-            return [origin.strip() for origin in v.split(",")]
-        return v
+        """Accept a comma-separated string, a JSON array, or a real list."""
+        if isinstance(v, list):
+            return [str(origin).strip() for origin in v]
+        raw = str(v).strip()
+        if raw.startswith("["):
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                pass
+            else:
+                if isinstance(parsed, list):
+                    return [str(origin).strip() for origin in parsed]
+        return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+    # ── Plans ──────────────────────────────────────────────────────────────
+    # Applied to every workspace until Workspace.plan exists (see
+    # TIERING_AND_BUDGETS). Keeping it here means the limits can be tightened
+    # on a running deployment without a migration.
+    default_plan: Literal["free", "team", "enterprise"] = "team"
 
     # ── Object storage (PDF reports) ───────────────────────────────────────
     storage_backend: Literal["local", "s3"] = "local"

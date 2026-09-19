@@ -55,6 +55,19 @@ class RateLimitError(VemirixError):
     error_code = "rate_limit_exceeded"
 
 
+class PlanLimitError(VemirixError):
+    """
+    The request is valid but exceeds what this plan allows.
+
+    402 rather than 403: the caller is not forbidden, they are under-provisioned.
+    The distinction matters to the client, which should offer an upgrade rather
+    than an access error.
+    """
+
+    status_code = status.HTTP_402_PAYMENT_REQUIRED
+    error_code = "plan_limit_exceeded"
+
+
 class ScanError(VemirixError):
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     error_code = "scan_error"

@@ -303,6 +303,21 @@ Modes: `safe` (default) | `aggressive` (reserved; not implemented in v1)
 
 **Response `202`:** full scan job with `status: "queued"`.
 
+**Admission control.** The request is checked against the workspace's plan
+*before* anything is enqueued, so a refusal is immediate rather than a job that
+fails minutes later:
+
+- `429` — a scan is already running for this repository, or the workspace has
+  reached its concurrent-scan limit.
+- `402` — the repository exceeds the plan's size limit. `detail` carries
+  `{repo_size_kb, limit_kb, plan}` so the client can show the actual numbers
+  and offer an upgrade rather than a generic failure.
+
+Repository size comes from the GitHub API at request time. If it cannot be
+determined (GitHub unavailable, token revoked) the scan is **allowed** and the
+reason logged — an availability problem upstream should not become an outage
+here.
+
 ### `GET /scans/{scan_id}`
 Poll scan status.
 
@@ -428,17 +443,30 @@ No auth required. Note: this is at the root, **not** under `/api/v1`.
 
 ## Error Responses
 
-All errors follow this shape:
+Application errors (everything raised as a `VemirixError`) use this shape —
+**not** a bare `detail`:
+
 ```json
-{ "detail": "Human-readable error message" }
+{
+  "error": "plan_limit_exceeded",
+  "message": "Human-readable explanation, safe to show the user.",
+  "detail": { "optional": "structured context" }
+}
 ```
 
-FastAPI request-validation failures (`422`) instead return `detail` as a list of
-`{loc, msg, type}` objects.
+`error` is a stable machine-readable code; `message` is the prose to display;
+`detail` is present only when there is structured context worth acting on.
+
+Two other shapes exist and clients should handle all three:
+
+- A raw FastAPI `HTTPException` returns `{ "detail": "..." }`.
+- Request-validation failures (`422`) return `detail` as a list of
+  `{loc, msg, type}` objects.
 
 | HTTP Status | Meaning |
 |---|---|
 | `400` | Validation error |
+| `402` | Plan limit exceeded — valid request, under-provisioned account |
 | `401` | Missing or invalid token |
 | `403` | Forbidden (insufficient role) |
 | `404` | Resource not found |
