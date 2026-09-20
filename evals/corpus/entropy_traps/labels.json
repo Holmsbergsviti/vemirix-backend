@@ -1,0 +1,13 @@
+{
+  "case": "entropy_traps",
+  "description": "High-entropy strings that are not secrets. Provenance: every shape here was found as a live false positive by scanning installed third-party packages, then reduced to its smallest form. Nothing in this case was invented to be easy.",
+  "expected": [],
+  "traps": [
+    {"id": "camelcase-identifier-set", "file": "app/identifiers.py",
+     "note": "Long CamelCase identifiers. Distinct characters score near-maximum entropy; no digits, so not any credential format in use."},
+    {"id": "alphabet-literal", "file": "app/identifiers.py",
+     "note": "The alphabet. Maximal entropy by construction — every character distinct."},
+    {"id": "css-classname-list", "file": "app/identifiers.py",
+     "note": "Generated class names. Word-shaped, letters only."}
+  ]
+}

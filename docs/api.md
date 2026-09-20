@@ -386,6 +386,20 @@ Get all findings for a scan.
 Severity values: `critical` | `high` | `medium` | `low` | `info`
 Categories: `secrets` | `dependencies` | `sast` | `configuration` | `auth` | `other`
 
+> **`confidence` takes one of three values: `0.95`, `0.75` or `0.55`** — the
+> scanner's own high / medium / low judgement. Before 2026-09-20 every finding
+> in the product carried `0.80`: the mapping function existed but was never
+> called, so the field was the dataclass default. A client that treated 0.80 as
+> meaningful was reading a constant. Clients should render it as a three-level
+> band, not a percentage.
+>
+> A finding whose severity was lowered because the credential looks
+> non-production (a test path, a placeholder value, a `FAKE_` identifier) is
+> capped at `low` and carries `0.55`, and its `description` ends with the reason.
+> See [`docs/scanning.md`](scanning.md).
+
+> **`evidence` is always masked**, in every category — not only `secrets`.
+
 > The `Finding` model also has `suppressed` and `suppressed_reason` columns, but
 > `FindingOut` does not currently return them. They surface when the finding
 > lifecycle work lands (`ROADMAP.md`, v1.x).

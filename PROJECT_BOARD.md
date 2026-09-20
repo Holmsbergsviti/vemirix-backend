@@ -145,6 +145,59 @@ All v1 deliverables are **complete**. Grouped by area:
 
 ## 8) Change Log
 
+- **Signal quality: masking, confidence, exclusions** (20.09.2026). Prompted by
+  the first real scan of this repository, which scored **100 / CRITICAL** — on
+  findings that were, almost without exception, the deliberately-planted
+  fixtures in `evals/corpus/`. Five fixes, all measured against the eval
+  harness. New policy doc: [`docs/scanning.md`](docs/scanning.md).
+
+  **1. Credential evidence was stored in clear text.** `_mask_evidence()` in
+  `app/scanners/normalize.py` returned early unless `category == "secrets"`.
+  Bandit's hardcoded-password checks (B105/B106/B107) are filed under `auth`,
+  so their evidence — the raw source line, password included — was written to
+  Postgres and rendered in the UI unmasked. Masking is now unconditional across
+  every category. This was the most serious defect of the five: it meant
+  Vemirix would have persisted its customers' plaintext credentials.
+
+  **2. Every finding reported confidence 0.80.** `_map_confidence()` had zero
+  call sites; `normalize()` copied `RawFinding.confidence`, which is the
+  dataclass default, and discarded `extra["confidence"]` where every scanner
+  puts its actual judgement. Now wired: findings carry 0.95 / 0.75 / 0.55.
+  Recorded in `docs/api.md` — a client treating 0.80 as meaningful was reading
+  a constant.
+
+  **3. `.vemirixignore`.** Gitignore-subset exclusion file, read once per scan
+  in `app/scanners/base.py` and honoured by all three scanners (translated to
+  `--exclude` for Bandit, then re-checked, so our rules stay authoritative).
+  Ships with a built-in default list for vendored code, virtualenvs and build
+  output. This repository now has one, listing `/evals/corpus/`.
+
+  **4. Secrets precision.** Four independent non-live signals (documented
+  example value, structurally-not-live value, non-production path, placeholder
+  identifier): two suppress, one caps severity at `low` and states the reason
+  in the finding. An exact match against a published example (`AKIAIOSFODNN7EXAMPLE`)
+  suppresses on its own, because that is proof rather than a heuristic. The
+  entropy detector gained two structural gates. `.pem`, `.key`, `id_rsa` and
+  friends are now scanned at all — a committed private key was previously
+  invisible. Per-line collapsing keeps the most specific detector, so one
+  credential is one finding.
+
+  **5. Bandit checks that punish correct code.** B603 fires on
+  `subprocess.run([...])`, the secure form; B607 is PATH hygiene on the same
+  line; B105–107 duplicate the secrets scanner with worse information.
+  All skipped, each with its reason in `_SKIP_TESTS`. B608 re-rated
+  medium → high, B113 medium → low.
+
+  **Measured, not asserted.** Corpus: precision 56.2% → 100%, recall
+  90.0% → 100%, F1 69.2% → 100%, duplicates 5 → 0, reports-per-issue
+  2.33 → 1.00. A perfect score means the corpus has stopped discriminating, so
+  it was also checked against 14MB of mature third-party code (pygments, rich,
+  bandit, stevedore): **0 secrets findings, 0 credential false positives**,
+  down from 3. The two entropy false positives and one B105 false positive
+  found there were reduced into new corpus cases, labelled with their
+  provenance. A recall smoke test plants randomly-generated credentials in all
+  nine supported formats plus a PEM block: 10/10 detected, one finding each.
+
 - **Web UI shipped** (12.09.2026): new repo
   [`vemirix-frontend`](https://github.com/Holmsbergsviti/vemirix-frontend) —
   Next.js 15 + TypeScript + Tailwind v4. Marketing site plus a dashboard

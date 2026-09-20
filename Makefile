@@ -4,7 +4,7 @@
 # - One-command workflows (run, test, lint, format, migrate, seed).
 # - Keeps commands consistent and easy to remember.
 
-.PHONY: run worker test lint format migrate migrate-auto seed docker-build docker-up docker-down docker-logs install install-dev
+.PHONY: run worker test lint format migrate migrate-auto seed docker-build docker-up docker-down docker-logs install install-dev eval eval-check eval-json eval-baseline
 
 # ── Local dev ─────────────────────────────────────────────────────────────────
 
@@ -31,6 +31,28 @@ test:
 
 test-cov:
 	pytest tests/ -v --cov=app --cov-report=term-missing
+
+# ── Scanner quality ────────────────────────────────────────────────────────────
+#
+# Runs the scanners against the labelled corpus in evals/ and reports
+# precision, recall and duplication. Any change to a scanner has to move
+# these numbers or it has not been shown to help. See docs/scanning.md.
+
+# Score the corpus and print the per-case report
+eval:
+	python -m evals.run_eval
+
+# CI gate: non-zero exit if precision or recall fell, or noise rose
+eval-check:
+	python -m evals.run_eval --check --quiet
+
+# Machine-readable report (usage: make eval-json OUT=report.json)
+eval-json:
+	python -m evals.run_eval --json "$(or $(OUT),eval-report.json)"
+
+# Accept the current numbers as the new baseline. Say why in the commit.
+eval-baseline:
+	python -m evals.run_eval --update-baseline
 
 # ── Lint + format ─────────────────────────────────────────────────────────────
 

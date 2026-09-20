@@ -97,8 +97,12 @@ class DepsScanner(ScannerBase):
         findings: list[RawFinding] = []
         packages: dict[str, str] = {}
 
-        # Discover dependency files
+        # Discover dependency files. Ignored paths are skipped so a
+        # vendored or virtualenv-local requirements file does not get scored as
+        # the application's own dependency set.
         for req_file in self.repo_path.rglob("requirements*.txt"):
+            if self._is_ignored(req_file):
+                continue
             packages.update(_parse_requirements_txt(req_file))
 
         pyproject = self.repo_path / "pyproject.toml"

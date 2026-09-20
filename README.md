@@ -147,6 +147,17 @@ All endpoints are under `/api/v1`. Authenticate, link a repo, start a scan, read
 
 ---
 
+## What gets scanned
+
+Scanners honour a `.vemirixignore` in the repository root (gitignore subset),
+plus a built-in exclusion list for vendored code, virtualenvs and build output.
+Credentials that carry two or more independent signals of not being live — a
+test path, a placeholder value, a `sk_test_` prefix, a `FAKE_` identifier — are
+suppressed; one signal caps the severity at `low` and says why.
+
+Full policy, including the Bandit checks that are disabled and the severities
+that are overridden: **[`docs/scanning.md`](docs/scanning.md)**.
+
 ## Configuration
 
 All settings live in `app/core/config.py` (pydantic-settings) and are overridable by
