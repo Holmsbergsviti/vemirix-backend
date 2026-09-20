@@ -145,6 +145,49 @@ All v1 deliverables are **complete**. Grouped by area:
 
 ## 8) Change Log
 
+- **Dependency scanning made real** (20.09.2026). Prompted by a live scan that
+  correctly surfaced CVE-2026-28684 in python-dotenv — which proved the OSV
+  integration works end to end, and on inspection proved two things around it
+  did not.
+
+  **Severity was never computed.** OSV reports severity as a CVSS *vector
+  string*; `_extract_cvss()` called `float()` on it, which raises every time.
+  So `cvss_score` was always null and **every dependency advisory fell back to
+  `medium`** — a CVSS 9.8 unauthenticated RCE ranked level with a 4.1
+  information leak. New `app/scanners/cvss.py` implements the v3.0/v3.1
+  base-score formula (no dependency; the formula is fixed), checked against
+  eight published vectors. Falls back to the GitHub advisory label for CVSS
+  v4-only advisories, and states in the finding when a severity was defaulted.
+
+  The unit test did not catch this because its fixture asserted
+  `{"score": "7.5"}`. It encoded the same wrong belief as the code, so it
+  confirmed the bug rather than finding it. `tests/test_deps.py` now uses a real
+  OSV response body. **Fixtures for an external API should come from that API.**
+
+  **Only `==` pins were visible.** Both manifest parsers required an exact pin,
+  so ranges and lockfile-resolved dependencies were invisible — and silence read
+  as safety. This repository declares 34 dependencies as `>=` with no lockfile
+  and had therefore **never had a single one checked**. Lockfiles (`uv.lock`,
+  `poetry.lock`, `pdm.lock`, `Pipfile.lock`) are now read as authoritative;
+  Poetry's `[tool.poetry]` table and optional-dependency groups are parsed; and
+  anything still unresolved produces an explicit finding naming the packages
+  rather than an empty report.
+
+  Follow-up for this repo specifically: commit a lockfile, or those 34 stay
+  unscanned.
+
+- **Secrets audit of this repository** (20.09.2026). Working tree, all 34
+  commits / 451 historical blobs, `.env.example` and `.gitignore` checked. **No
+  real credentials, current or historical.** `.env` is ignored and was never
+  committed; `.env.example` holds only placeholders. What a live scan flagged
+  was `evals/corpus/` — the planted fixtures — which are real-*format* values
+  public on GitHub until `fix/scanner-signal-quality` lands.
+
+  Noted while doing it: **the scanners clone `--depth=1`, so Vemirix cannot see
+  git history at all.** A credential committed and later removed is invisible to
+  it, which is the single most common way secrets stay exposed. The audit above
+  had to be done by hand for exactly that reason. Tracked in `ROADMAP.md`.
+
 - **Risk score recalibrated; score_version added** (20.09.2026). The score is
   the entire free tier, so what it says about a repository had to be decided
   deliberately rather than inherited. `app/ai/risk_score.py` carries the full

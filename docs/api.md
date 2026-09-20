@@ -418,6 +418,12 @@ Categories: `secrets` | `dependencies` | `sast` | `configuration` | `auth` | `ot
 
 > **`evidence` is always masked**, in every category — not only `secrets`.
 
+> **`cvss_score` is populated for dependency findings from 2026-09-20.** Before
+> that it was always `null`: OSV returns the score as a CVSS vector string and
+> the scanner called `float()` on it, so every dependency advisory also fell
+> back to `severity: "medium"`. Historical dependency findings carry a severity
+> that was never computed.
+
 > The `Finding` model also has `suppressed` and `suppressed_reason` columns, but
 > `FindingOut` does not currently return them. They surface when the finding
 > lifecycle work lands (`ROADMAP.md`, v1.x).

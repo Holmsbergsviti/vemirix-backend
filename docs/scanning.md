@@ -101,6 +101,52 @@ and 23% of 64-character ones, because a long random string accumulates
 word-shaped runs by chance. The measurement is in `evals/`; the rule is in
 `app/scanners/python/secrets.py`.
 
+## Dependencies
+
+The dependency scanner is the only one whose findings are facts rather than
+inference: a CVE plus a version match is either true or it is not. Two things
+have to be right for that to hold.
+
+### Which versions get checked
+
+In order of authority:
+
+1. **A lockfile** — `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`. These
+   record what is installed, which is the only thing worth asking a
+   vulnerability database about.
+2. **Exact pins** — `package==1.2.3` in `requirements.txt` or `pyproject.toml`.
+3. **Everything else is reported as unresolved.** A dependency declared as
+   `>=1.0.1` with no lockfile could be any of a hundred versions, and guessing
+   one produces either false positives (assuming the oldest) or false negatives
+   (assuming the newest).
+
+That third case produces an explicit low-severity finding naming the packages.
+It has to: an empty dependency report reads as a clean bill of health, and
+before this existed, a project declaring ranges — which is how most modern
+Python projects are laid out — received exactly that for packages nobody had
+looked at. Vemirix's own repository declared 34 dependencies this way and had
+never had one checked.
+
+### Where severity comes from
+
+OSV reports severity as a **CVSS vector string**, not a number:
+
+```json
+"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:U/C:N/I:H/A:H"}]
+```
+
+`app/scanners/cvss.py` implements the CVSS v3.0/v3.1 base-score formula and
+computes the number. Failing that, in order:
+
+1. The GitHub advisory's own severity label (`CRITICAL`/`HIGH`/`MODERATE`/`LOW`),
+   used for CVSS v4-only advisories where no v3 vector exists.
+2. `medium`, with the finding stating that the advisory carried no severity data
+   and the severity was defaulted.
+
+Every dependency finding says which of these it rests on. A severity derived
+from a CVSS vector and one defaulted because nothing was published should not
+look alike in a report.
+
 ## Static analysis checks we disable
 
 Vemirix wraps [Bandit](https://bandit.readthedocs.io). These checks are skipped,
