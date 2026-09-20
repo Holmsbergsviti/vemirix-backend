@@ -145,6 +145,50 @@ All v1 deliverables are **complete**. Grouped by area:
 
 ## 8) Change Log
 
+- **Risk score recalibrated; score_version added** (20.09.2026). The score is
+  the entire free tier, so what it says about a repository had to be decided
+  deliberately rather than inherited. `app/ai/risk_score.py` carries the full
+  reasoning; the short version:
+
+  **What was wrong.** A weighted sum divided by a fixed ceiling of 40, then
+  clipped. Two criticals reached 46.25, so **every repository with two
+  criticals — or five highs, or enough lint — scored exactly 100**, and so did
+  one with two hundred findings. Measured against real packages it rated
+  Pygments, a syntax highlighter, at **97/Critical** on the strength of nine
+  medium lint notes. The confidence adjustment was a step at mean < 0.7 that
+  could never fire while every finding reported 0.80.
+
+  **What replaced it.** Per-finding points scaled by confidence, per-bucket
+  decay so volume cannot impersonate severity, mapped through `1 - e^(-raw/k)`
+  so nothing clips. Constants chosen by scoring real packages and synthetic
+  repositories under four candidate shapes — raising the old ceiling alone was
+  measured and rejected, because it put one leaked live credential at 20/Low.
+
+  **The anchors are the specification**, asserted by `tests/test_risk_score.py`:
+  nothing found 0; one lint nit 1; 25 medium + 60 low 17; one SQL injection 48;
+  one leaked live credential 81; two 95. Real packages: Pygments 60, Bandit 42,
+  rich 9, stevedore 5. This repository: 97 → 2.
+
+  **A limit stated rather than hidden.** With one critical at 81, nineteen
+  points remain for everything worse, so from about four criticals up the score
+  reads 99-100 and stops resolving. The score moves on the *last mile* — 1 → 0
+  is the whole scale — which is right for credentials but means **the score is
+  the wrong place to read bulk remediation progress**. That belongs in the
+  counts and the scan-over-scan delta. Documented in the module and on the API.
+
+  **`score_version` (migration `0002`)** on `scan_jobs`, exposed on both scan
+  shapes including the history endpoint, which is exactly where a trend chart
+  would otherwise join two formulas and draw a cliff that looks like a security
+  event. NULL means "scored before versioning"; backfilling a 1 would assert
+  something about rows nobody recomputed.
+
+  **Client and fixtures brought in line.** Demo scans carried scores the formula
+  cannot produce (74, 81, 41, 8); the marketing site promised a 88 → 74
+  remediation arc that v2 cannot generate for a repository with a committed key.
+  Both corrected. One demo finding claimed CVSS 9.1 for an availability-only
+  crash — that vector scores 7.5, and the deps scanner derives severity from
+  CVSS, so 9.1 was asserting a Critical the description did not support.
+
 - **Signal quality: masking, confidence, exclusions** (20.09.2026). Prompted by
   the first real scan of this repository, which scored **100 / CRITICAL** — on
   findings that were, almost without exception, the deliberately-planted

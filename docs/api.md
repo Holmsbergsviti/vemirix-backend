@@ -274,6 +274,7 @@ Scan history for a repo, newest first.
   "id": "uuid",
   "status": "succeeded",
   "risk_score": 72,
+  "score_version": 2,
   "findings_count": 5,
   "critical_count": 1,
   "high_count": 2,
@@ -329,6 +330,7 @@ Poll scan status.
   "status": "succeeded",
   "mode": "safe",
   "risk_score": 72,
+  "score_version": 2,
   "findings_count": 5,
   "critical_count": 1,
   "high_count": 2,
@@ -352,6 +354,22 @@ Poll scan status.
 
 `risk_score` is null until the scan succeeds. The count fields are integers and
 default to `0` — they are never null.
+
+> **`score_version` says which formula produced `risk_score`. Only compare two
+> scores when it matches.** It is `null` on scans run before 2026-09-20, and `2`
+> after.
+>
+> Version 1 divided a weighted sum by a fixed ceiling of 40 and clipped, so
+> every repository with two criticals — or five highs, or enough lint — scored
+> exactly 100. Version 2 maps through a saturating curve and never clips, and
+> weights severity far more heavily than volume. The same repository generally
+> scores **lower** under v2; a history chart drawn across the boundary shows a
+> cliff that looks like a security event and is not.
+>
+> Bands are unchanged: `>=80` Critical, `>=60` High, `>=40` Moderate, `>=20`
+> Low, else Minimal. What moved is which repositories land in them. Calibration
+> anchors are in `app/ai/risk_score.py` and asserted by
+> `tests/test_risk_score.py`.
 
 ### `POST /scans/{scan_id}/cancel`
 Cancel a queued or running scan. **Response `200`:** the updated scan job.

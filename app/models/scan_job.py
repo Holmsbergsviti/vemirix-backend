@@ -66,6 +66,10 @@ class ScanJob(Base, TimestampMixin):
 
     # Results
     risk_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Which scoring formula produced `risk_score`. NULL means the scan predates
+    # versioning (formula v1, which clipped at a raw ceiling of 40). Two scores
+    # are only comparable when this matches -- see app/ai/risk_score.py.
+    score_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     findings_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     critical_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     high_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

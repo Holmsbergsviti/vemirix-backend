@@ -171,6 +171,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # Update job with results
             bd = analysis.breakdown
             job.risk_score = bd.score
+            job.score_version = bd.score_version
             job.findings_count = len(canonical)
             job.critical_count = bd.critical_count
             job.high_count = bd.high_count

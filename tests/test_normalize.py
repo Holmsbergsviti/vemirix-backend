@@ -1,17 +1,17 @@
 """
 Tests for the scanner normalization layer and risk scoring.
 
+Risk scoring lives in test_risk_score.py.
+
 Covers:
 - normalize() happy path
 - fingerprint stability (same input → same fingerprint)
 - fingerprint uniqueness (different location → different fingerprint)
 - secrets evidence masking
 - deduplication (same fingerprint = one canonical finding)
-- RiskScore calculation
 """
 from __future__ import annotations
 
-from app.ai.risk_score import compute_risk_score
 from app.scanners.base import RawFinding
 from app.scanners.normalize import normalize
 
@@ -74,58 +74,6 @@ def test_severity_normalization():
 
 def test_normalize_empty():
     assert normalize([]) == []
-
-
-# ── Risk Score Tests ──────────────────────────────────────────────────────────
-
-def test_risk_score_zero_findings():
-    result = compute_risk_score([])
-    assert result.score == 0
-
-
-def test_risk_score_max_one_critical():
-    from app.scanners.normalize import CanonicalFinding
-    findings = [
-        CanonicalFinding(
-            scanner="s", category="secrets", title="Key", description="",
-            severity="critical", confidence=1.0, fingerprint="abc",
-        )
-    ]
-    result = compute_risk_score(findings)
-    assert result.score > 50
-    assert result.critical_count == 1
-
-
-def test_risk_score_is_capped_at_100():
-    from app.scanners.normalize import CanonicalFinding
-    findings = [
-        CanonicalFinding(
-            scanner="s", category="sast", title=f"Issue {i}", description="",
-            severity="critical", confidence=1.0, fingerprint=f"fp{i}",
-        )
-        for i in range(50)
-    ]
-    result = compute_risk_score(findings)
-    assert result.score <= 100
-
-
-def test_risk_score_low_confidence_reduces_score():
-    from app.scanners.normalize import CanonicalFinding
-    high_conf = [
-        CanonicalFinding(
-            scanner="s", category="sast", title="Issue", description="",
-            severity="high", confidence=1.0, fingerprint="fp1",
-        )
-    ]
-    low_conf = [
-        CanonicalFinding(
-            scanner="s", category="sast", title="Issue", description="",
-            severity="high", confidence=0.2, fingerprint="fp1",
-        )
-    ]
-    r1 = compute_risk_score(high_conf)
-    r2 = compute_risk_score(low_conf)
-    assert r1.score > r2.score
 
 
 # ── Masking is not conditional on category ────────────────────────────────────
