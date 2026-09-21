@@ -120,7 +120,7 @@ Small, high-leverage improvements on the existing base.
       no lockfile, so none of them are checked. Commit a lockfile.
 - [ ] **Activate the AI layer in prod** — provider keys + prompt tuning; cache explanations by fingerprint.
 - [ ] **Report delivery** — finish S3/R2 wiring; signed, expiring download links.
-- [ ] **Security hardening** (from `SECURITY.md`): encrypt GitHub tokens at rest (KMS/envelope), JWT revocation list on logout, per-endpoint rate limiting.
+- [ ] **Security hardening** (from `SECURITY.md`): ~~encrypt GitHub tokens at rest~~ (done 21.09.2026 — Fernet keyring, `app/core/crypto.py`; KMS-backed envelope encryption remains the upgrade path), JWT revocation list on logout, per-endpoint rate limiting.
 - [ ] **Finding lifecycle** — suppressions, "won't fix", and a per-repo baseline so rescans only surface *new* issues. The `Finding` model already has `suppressed` / `suppressed_reason` columns that `FindingOut` does not return; the UI already renders a Suppress control, disabled, waiting on this.
 - [ ] **More scanners** — IaC/Dockerfile checks, `.env`/config misconfig, license flags.
 - [ ] **Quality harness** — benchmark repos with labeled findings; track precision/recall and false-positive rate release over release.

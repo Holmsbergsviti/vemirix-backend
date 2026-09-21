@@ -145,6 +145,48 @@ All v1 deliverables are **complete**. Grouped by area:
 
 ## 8) Change Log
 
+- **GitHub OAuth tokens encrypted at rest** (21.09.2026). `github_identities.access_token`
+  held raw tokens as plaintext `Text`. Those carry `repo` scope, so the column
+  was read access to every private repository every connected user had linked —
+  recoverable from any database dump, backup or replica. In a product whose job
+  is telling people not to leave credentials lying around.
+
+  **The fix is a column type, not a helper function.** `EncryptedText` in
+  `app/core/crypto.py` encrypts on write and decrypts on read, so
+  `identity.access_token = token` stores ciphertext whether or not whoever
+  wrote that line knew the module existed. This class of bug recurs precisely
+  because the usual fix depends on everybody remembering; putting it in the
+  column removes the opportunity to forget. Fernet via `MultiFernet` — first
+  key in `ENCRYPTION_KEYS` encrypts, all are tried on read, which is what makes
+  rotation possible without downtime.
+
+  **Fails closed.** No key configured means writing a secret raises rather than
+  falling back to plaintext, because a silent fallback is how the original
+  problem quietly returns on a misconfigured deployment. Reads of legacy
+  plaintext still work, so a part-migrated database survives a rolling deploy.
+
+  **Migration `0003`** converts existing rows, skips already-encrypted ones so
+  it is idempotent, needs no key on an empty database (CI, fresh deploys), and
+  **fails if it finds plaintext it cannot convert** rather than reporting
+  success over live credentials left in the clear. Three tests cover exactly
+  those three cases, driving real `alembic upgrade` runs.
+
+  **Scope, stated honestly.** This protects a leaked dump — the realistic
+  exposure. It does not protect against an attacker who already has the running
+  process, since the key sits in its environment beside the database
+  credentials. There is no KMS in this deployment; moving to one means changing
+  `_keyring()` and nothing else. Written down in `SECURITY.md` rather than
+  implied.
+
+  **Operational note:** `ENCRYPTION_KEYS` must be set on the API *and* the
+  worker before deploying, or the migration — and the deploy — fails. In
+  `DEPLOY.md`.
+
+  Also: the backend test suite now runs locally for the first time. It never
+  had, because the dev VM has Python 3.10 and the project requires 3.11, which
+  is why six of eleven test files went unverified for three days. 122 tests,
+  green.
+
 - **Dependency scanning made real** (20.09.2026). Prompted by a live scan that
   correctly surfaced CVE-2026-28684 in python-dotenv — which proved the OSV
   integration works end to end, and on inspection proved two things around it

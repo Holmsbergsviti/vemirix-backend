@@ -128,6 +128,41 @@ class Settings(BaseSettings):
                     return [str(origin).strip() for origin in parsed]
         return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
+    # ── Secrets at rest ────────────────────────────────────────────────────
+    # Fernet keys for encrypting stored secrets (currently GitHub OAuth
+    # tokens). The FIRST key encrypts; every key is tried when decrypting,
+    # which is what makes rotation possible: prepend the new key, leave the old
+    # one until every row has been re-encrypted, then drop it.
+    #
+    # Same NoDecode treatment as cors_origins, and for the same reason: a host
+    # hands you a plain string, and pydantic-settings would otherwise try to
+    # JSON-decode it before any validator runs and take the process down at
+    # import.
+    #
+    # Unset means the app still starts and serves everything that does not
+    # touch a stored secret; writing one then fails loudly rather than falling
+    # back to plaintext. See app/core/crypto.py.
+    encryption_keys: Annotated[list[str], NoDecode] = []
+
+    @field_validator("encryption_keys", mode="before")
+    @classmethod
+    def parse_encryption_keys(cls, v: str | list[str] | None) -> list[str]:
+        """Accept a comma-separated string, a JSON array, or a real list."""
+        if v is None:
+            return []
+        if isinstance(v, list):
+            return [str(k).strip() for k in v if str(k).strip()]
+        raw = str(v).strip()
+        if raw.startswith("["):
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                pass
+            else:
+                if isinstance(parsed, list):
+                    return [str(k).strip() for k in parsed if str(k).strip()]
+        return [k.strip() for k in raw.split(",") if k.strip()]
+
     # ── Plans ──────────────────────────────────────────────────────────────
     # Applied to every workspace until Workspace.plan exists (see
     # TIERING_AND_BUDGETS). Keeping it here means the limits can be tightened
