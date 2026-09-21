@@ -25,6 +25,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.scanners.base import IgnoreRules  # noqa: E402
 from app.scanners.normalize import CanonicalFinding, normalize  # noqa: E402
 from app.scanners.python.sast import SASTScanner  # noqa: E402
 from app.scanners.python.secrets import SecretsScanner  # noqa: E402
@@ -40,9 +41,12 @@ SCANNERS = (SecretsScanner, SASTScanner)
 
 
 def scan_dir(path: Path) -> list[CanonicalFinding]:
+    # One set of ignore rules shared by every scanner, exactly as the worker
+    # builds them — so the harness measures the pipeline the product runs.
+    ignore = IgnoreRules.for_repo(path)
     raw: list[Any] = []
     for scanner_cls in SCANNERS:
-        raw.extend(scanner_cls(path).scan())
+        raw.extend(scanner_cls(path, ignore=ignore).scan())
     return normalize(raw)
 
 

@@ -24,6 +24,7 @@ from app.models.finding import Finding
 from app.models.repo import Repo
 from app.models.scan_job import ScanJob, ScanStatus
 from app.models.user import GitHubIdentity
+from app.scanners.base import IgnoreRules
 from app.scanners.normalize import CanonicalFinding, normalize
 from app.scanners.python.deps import DepsScanner
 from app.scanners.python.sast import SASTScanner
@@ -108,11 +109,14 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             await db.commit()
             logger.info("Repo cloned", job_id=scan_job_id, commit=commit_hash)
 
-            # Run all scanners
+            # Run all scanners. The repository's .vemirixignore (plus the
+            # built-in defaults) is read once and handed to each scanner, so
+            # every scanner honours exactly the same exclusions.
+            ignore = IgnoreRules.for_repo(clone_dir)
             raw_findings = []
             for scanner_cls in [SecretsScanner, DepsScanner, SASTScanner]:
                 try:
-                    scanner = scanner_cls(clone_dir)
+                    scanner = scanner_cls(clone_dir, ignore=ignore)
                     raw_findings.extend(scanner.scan())
                     logger.info("Scanner complete", scanner=scanner_cls.name, count=len(raw_findings))
                 except Exception as e:
@@ -167,6 +171,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # Update job with results
             bd = analysis.breakdown
             job.risk_score = bd.score
+            job.score_version = bd.score_version
             job.findings_count = len(canonical)
             job.critical_count = bd.critical_count
             job.high_count = bd.high_count

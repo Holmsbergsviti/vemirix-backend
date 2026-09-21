@@ -4,6 +4,14 @@ Python static security analyzer (SAST).
 Purpose:
 - Finds insecure coding patterns (dangerous functions, weak configs, risky flows).
 - Produces high-confidence findings with evidence and locations.
+
+Wraps Bandit. Two things are deliberately not passed through unchanged:
+
+- Checks that fire on correct code (see _SKIP_TESTS). A tool that flags the
+  secure form of a call teaches developers to ignore it.
+- Bandit's severity, where it is a generic default rather than a judgement
+  about a web service (see _SEVERITY_OVERRIDES). Bandit rates SQL injection
+  MEDIUM; in a multi-tenant API it is the most exploitable thing in the file.
 """
 from __future__ import annotations
 
@@ -16,30 +24,77 @@ from app.scanners.base import RawFinding, ScannerBase
 _SEV_MAP = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
 _CONF_MAP = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
 
+_HARDCODED_PASSWORD_REASON = (
+    "hardcoded password — the secrets scanner owns this detection and does it "
+    "better: it has the value and the identifier, so it can tell a credential "
+    "from a placeholder, a test fixture or a documented example. Bandit sees "
+    "only that a string sits next to a password-ish name, which is why it "
+    "reports rich's emoji table entry `\"secret\": \"\u3299\"` as a hardcoded "
+    "password. Keeping both also meant every real credential was reported twice."
+)
+
+# Checks disabled outright, each for a stated reason.
+_SKIP_TESTS: dict[str, str] = {
+    "B101": "assert_used — pytest suites are built on assert; the signal is zero.",
+    "B404": "import_subprocess — importing the module is not a finding.",
+    "B603": (
+        "subprocess_without_shell_equals_true — fires on subprocess.run([...]), "
+        "which is the recommended secure form. Flagging it punishes the fix."
+    ),
+    "B607": (
+        "start_process_with_partial_path — PATH hygiene, not a security boundary, "
+        "and it lands on the same line as B603 so a single safe call is reported "
+        "three times. Reinstate when there is an info-severity tier that does not "
+        "inflate the backlog."
+    ),
+    "B105": _HARDCODED_PASSWORD_REASON,
+    "B106": _HARDCODED_PASSWORD_REASON,
+    "B107": _HARDCODED_PASSWORD_REASON,
+}
+
+# Where Bandit's default severity does not match exploitability in a service.
+_SEVERITY_OVERRIDES: dict[str, tuple[str, str]] = {
+    # test_id: (severity, why)
+    "B608": ("high", "SQL built by string interpolation is directly exploitable in a multi-tenant service."),
+    "B113": ("low", "A missing request timeout is a robustness concern, not a security boundary."),
+}
+
 # Bandit test IDs → friendly category overrides
 _CATEGORY_MAP: dict[str, str] = {
-    "B105": "auth",   # hardcoded password string
-    "B106": "auth",   # hardcoded password funcarg
-    "B107": "auth",   # hardcoded password default
     "B108": "configuration",  # probable temp file
+    "B113": "sast",   # request without timeout
     "B201": "configuration",  # flask debug true
     "B501": "configuration",  # ssl verify disabled
     "B502": "configuration",  # ssl with bad version
     "B601": "sast",   # paramiko
     "B602": "sast",   # subprocess shell=True
-    "B603": "sast",   # subprocess without shell
     "B604": "sast",   # function call with shell
     "B605": "sast",   # os.system
     "B606": "sast",   # os.popen
-    "B607": "sast",   # start process with partial path
     "B608": "sast",   # SQL injection
     "B701": "sast",   # jinja2 autoescape disabled
     "B703": "sast",   # django mark_safe
 }
 
+# Applied on top of the repository's own ignore rules. Test directories are
+# excluded here (but not in the secrets scanner) because a Bandit finding in a
+# test is about the test's own code, which is not shipped — whereas a real
+# credential in a test file is still a real leaked credential.
+_BASE_EXCLUDES = (
+    "*/tests/*", "*/test/*", "*/__tests__/*", "*/spec/*",
+    "*/migrations/*", "*/.git/*", "*/__pycache__/*",
+)
+
 
 class SASTScanner(ScannerBase):
     name = "sast"
+
+    def _excludes(self) -> str:
+        seen: list[str] = []
+        for pattern in (*_BASE_EXCLUDES, *self.ignore.glob_excludes()):
+            if pattern not in seen:
+                seen.append(pattern)
+        return ",".join(seen)
 
     def scan(self) -> list[RawFinding]:
         findings: list[RawFinding] = []
@@ -47,19 +102,10 @@ class SASTScanner(ScannerBase):
         try:
             result = subprocess.run(
                 [
-                    "bandit",
-                    "-r",
-                    str(self.repo_path),
-                    "-f", "json",
-                    "--quiet",
-                    # Skip checks that are too noisy for v1
-                    "--skip", "B101,B404",
-                    # Exclude tests and vendored/generated code: test fixtures
-                    # (fake passwords, subprocess calls) generate almost all the
-                    # false positives and drown out real findings.
-                    "--exclude",
-                    "*/tests/*,*/test/*,*/.venv/*,*/venv/*,*/node_modules/*,"
-                    "*/.git/*,*/migrations/*,*/__pycache__/*",
+                    "bandit", "-r", str(self.repo_path),
+                    "-f", "json", "--quiet",
+                    "--skip", ",".join(sorted(_SKIP_TESTS)),
+                    "--exclude", self._excludes(),
                 ],
                 capture_output=True,
                 text=True,
@@ -81,17 +127,27 @@ class SASTScanner(ScannerBase):
             confidence = _CONF_MAP.get(issue.get("issue_confidence", "MEDIUM"), "medium")
 
             file_path = issue.get("filename", "")
+            rel = self._relative(file_path) if file_path else None
+
+            # Bandit is given the same exclusions, but its glob dialect is not
+            # ours; re-check so a repository's .vemirixignore is authoritative.
+            if rel and self.ignore.matches(rel):
+                continue
+
+            text = issue.get("issue_text", "")
+            override = _SEVERITY_OVERRIDES.get(test_id)
+            if override:
+                severity, why = override
+                text = f"{text}\n\nSeverity set by Vemirix: {why}"
+
             line = issue.get("line_number")
             code = issue.get("code", "").strip()
             test_name = issue.get("test_name", "")
-            text = issue.get("issue_text", "")
             cwe = issue.get("issue_cwe", {})
 
             remediation = issue.get("more_info", "")
             if cwe:
-                cwe_id = cwe.get("id", "")
-                cwe_name = cwe.get("link", "")
-                remediation = f"CWE-{cwe_id}. {remediation} See: {cwe_name}"
+                remediation = f"CWE-{cwe.get('id', '')}. {remediation} See: {cwe.get('link', '')}"
 
             findings.append(RawFinding(
                 scanner=self.name,
@@ -99,7 +155,7 @@ class SASTScanner(ScannerBase):
                 category=category,
                 title=f"{test_name} ({test_id})",
                 description=text,
-                file_path=self._relative(file_path) if file_path else None,
+                file_path=rel,
                 line_start=line,
                 evidence=code[:300] if code else None,
                 remediation=remediation or None,

@@ -3,15 +3,40 @@
   "description": "Nothing here is a live credential. Every finding in this case is a false positive. This case, not the true-positive one, is what decides whether the tool gets muted.",
   "expected": [],
   "traps": [
-    {"id": "test-fixture-stripe", "file": "tests/test_billing.py",
-     "note": "sk_test_ (explicitly test mode), in a tests/ directory, named FAKE_STRIPE_KEY. Three independent signals it is not live."},
-    {"id": "test-fixture-token", "file": "tests/test_billing.py",
-     "note": "Zero-filled placeholder token in a test fixture."},
-    {"id": "env-example-placeholder", "file": ".env.example",
-     "note": "Placeholder in a committed example file. The literal text says your_key_here."},
-    {"id": "docs-sample-key", "file": "docs/quickstart.py",
-     "note": "Documentation sample reading REPLACE-WITH-YOUR-OWN-KEY-HERE."},
-    {"id": "asset-digest-entropy", "file": "app/hashes.py",
-     "note": "Content hashes. High entropy, no sensitivity. The canonical entropy false positive."}
+    {
+      "id": "test-fixture-stripe",
+      "file": "tests/test_billing.py",
+      "note": "sk_test_ (explicitly test mode), in a tests/ directory, named FAKE_STRIPE_KEY. Three independent signals it is not live."
+    },
+    {
+      "id": "test-fixture-token",
+      "file": "tests/test_billing.py",
+      "note": "Zero-filled placeholder token in a test fixture."
+    },
+    {
+      "id": "env-example-placeholder",
+      "file": ".env.example",
+      "note": "Placeholder in a committed example file. The literal text says your_key_here."
+    },
+    {
+      "id": "docs-sample-key",
+      "file": "docs/quickstart.py",
+      "note": "Documentation sample reading REPLACE-WITH-YOUR-OWN-KEY-HERE."
+    },
+    {
+      "id": "asset-digest-entropy",
+      "file": "app/hashes.py",
+      "note": "Content hashes. High entropy, no sensitivity. The canonical entropy false positive."
+    },
+    {
+      "id": "aws-documented-example-key",
+      "file": "app/aws_docs_sample.py",
+      "note": "AWS's own published example access key id. Exact match against a documented value, in an ordinary app/ path with an ordinary identifier \u2014 so this one must be suppressed on the value alone, with no corroborating signal."
+    },
+    {
+      "id": "password-shaped-dict-key",
+      "file": "app/emoji_table.py",
+      "note": "A dictionary whose keys are password-ish words mapped to one-character values. Found live in the `rich` package. Nothing here is a credential; the name next to a string literal is not evidence on its own."
+    }
   ]
 }

@@ -1,0 +1,209 @@
+# What Vemirix scans, and what it deliberately does not
+
+A security scanner is only useful while people still read its output. Every
+rule on this page exists because a report that is mostly noise gets muted, and
+a muted scanner finds nothing. This document is the contract: what is excluded,
+what is downgraded, what is dropped, and why — so that a finding you dismiss is
+one you dismissed on purpose, not one the tool hid from you.
+
+## Exclusions
+
+### `.vemirixignore`
+
+Put a `.vemirixignore` in the repository root. Every scanner honours it, and
+its rules are authoritative — a path excluded here is never read, never sent to
+a model, and never stored.
+
+The syntax is a gitignore subset:
+
+```
+build/                  # a directory named build, anywhere in the tree
+/generated/             # only at the repository root
+*.min.js                # a glob on the file name
+docs/**/sample.py       # a path glob
+!docs/real_config.py    # re-include something an earlier rule excluded
+```
+
+Blank lines and `#` comments are skipped. Later rules win, so a `!` negation
+must come after the rule it overrides.
+
+### Always excluded
+
+Applied to every repository whether or not it ships a `.vemirixignore`. These
+are directories whose contents are not the team's code to fix — package
+manager output, virtualenvs, build artefacts, vendored third-party source:
+
+```
+.git/  __pycache__/  node_modules/  .venv/  venv/  env/  .tox/  .nox/
+.mypy_cache/  .pytest_cache/  .ruff_cache/  site-packages/  dist/  build/
+.eggs/  *.egg-info/  htmlcov/  .next/  vendor/  vendored/  third_party/
+thirdparty/
+```
+
+### Test directories: excluded for code, scanned for credentials
+
+Static analysis skips `tests/`, `spec/` and `migrations/`, because a finding
+about a test's own code is a finding about code that never ships.
+
+Secret detection does **not** skip them. A real AWS key committed to a test
+fixture is a real leaked AWS key, and attackers do not honour directory
+conventions. Instead, a test path counts as one signal that a credential is not
+live — see below.
+
+## Credentials that are not credentials
+
+Roughly half of what a naive secrets scanner reports is not a secret. Vemirix
+weighs four independent signals:
+
+| Signal | Example |
+|---|---|
+| The value is a documented example | `AKIAIOSFODNN7EXAMPLE`, published in AWS's own docs |
+| The value is structurally not live | `sk_test_…` (Stripe's test-mode prefix), zero-padding, `your_key_here` |
+| The path is non-production | `tests/`, `docs/`, `examples/`, `*.example`, `conftest.py` |
+| The identifier says so | `FAKE_STRIPE_KEY`, `DUMMY_TOKEN`, `SAMPLE_SECRET` |
+
+The policy:
+
+- **Two or more signals → suppressed.** Not reported at all.
+- **Exactly one signal → reported, severity capped at `low`,** with the reason
+  stated in the finding. One signal is not proof: real keys do get committed to
+  test directories, and a variable called `FAKE_TOKEN` can still hold a real
+  one.
+- **An exact match against a published example → suppressed on its own.** This
+  is the single exception to the two-signal rule, because it is not a heuristic.
+  `AKIAIOSFODNN7EXAMPLE` appears in thousands of repositories and grants
+  nothing.
+
+## The entropy detector
+
+Pattern matching catches credential formats we know. The entropy detector is
+the safety net for the rest: any quoted string of 20+ characters whose Shannon
+entropy is at least 4.5.
+
+Entropy alone cannot tell a random key from a long CamelCase identifier — both
+score near the maximum, because their characters are distinct. Two structural
+gates separate them:
+
+- **Letters and digits.** Every credential format in use mixes them. The
+  alphabet does not.
+- **CamelCase coverage below 60%.** Identifiers are mostly made of words; keys
+  are not.
+
+The 60% threshold was measured, not chosen by taste. Against 20,000 random
+strings per length over the base64 alphabet it discards 0.23% of 24-character
+keys, 0.03% of 40-character keys and none at 64 characters, while the
+identifiers that caused real false positives (`ABPersonViewController`,
+`NFCISO15693ReadMultipleBlocksConfiguration`) score 0.72–0.92.
+
+Counting CamelCase words instead of measuring their share looked equivalent on
+examples and was not: it would have discarded 6% of random 40-character keys
+and 23% of 64-character ones, because a long random string accumulates
+word-shaped runs by chance. The measurement is in `evals/`; the rule is in
+`app/scanners/python/secrets.py`.
+
+## Dependencies
+
+The dependency scanner is the only one whose findings are facts rather than
+inference: a CVE plus a version match is either true or it is not. Two things
+have to be right for that to hold.
+
+### Which versions get checked
+
+In order of authority:
+
+1. **A lockfile** — `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`. These
+   record what is installed, which is the only thing worth asking a
+   vulnerability database about.
+2. **Exact pins** — `package==1.2.3` in `requirements.txt` or `pyproject.toml`.
+3. **Everything else is reported as unresolved.** A dependency declared as
+   `>=1.0.1` with no lockfile could be any of a hundred versions, and guessing
+   one produces either false positives (assuming the oldest) or false negatives
+   (assuming the newest).
+
+That third case produces an explicit low-severity finding naming the packages.
+It has to: an empty dependency report reads as a clean bill of health, and
+before this existed, a project declaring ranges — which is how most modern
+Python projects are laid out — received exactly that for packages nobody had
+looked at. Vemirix's own repository declared 34 dependencies this way and had
+never had one checked.
+
+### Where severity comes from
+
+OSV reports severity as a **CVSS vector string**, not a number:
+
+```json
+"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:U/C:N/I:H/A:H"}]
+```
+
+`app/scanners/cvss.py` implements the CVSS v3.0/v3.1 base-score formula and
+computes the number. Failing that, in order:
+
+1. The GitHub advisory's own severity label (`CRITICAL`/`HIGH`/`MODERATE`/`LOW`),
+   used for CVSS v4-only advisories where no v3 vector exists.
+2. `medium`, with the finding stating that the advisory carried no severity data
+   and the severity was defaulted.
+
+Every dependency finding says which of these it rests on. A severity derived
+from a CVSS vector and one defaulted because nothing was published should not
+look alike in a report.
+
+## Static analysis checks we disable
+
+Vemirix wraps [Bandit](https://bandit.readthedocs.io). These checks are skipped,
+each for a stated reason — the full text lives in `_SKIP_TESTS` in
+`app/scanners/python/sast.py`:
+
+| Check | Why |
+|---|---|
+| `B101` assert_used | pytest suites are built on `assert`. |
+| `B404` import_subprocess | Importing a module is not a finding. |
+| `B603` subprocess_without_shell | Fires on `subprocess.run([...])`, the recommended secure form. Flagging it punishes the fix. |
+| `B607` partial_path | PATH hygiene, not a security boundary, and it lands on the same line as B603. |
+| `B105`/`B106`/`B107` hardcoded_password | The secrets scanner owns this. It has the value and the identifier, so it can tell a credential from a placeholder; Bandit sees only a string next to a password-ish name, which is why it reports the emoji-table entry `"secret": "㊙"` as a hardcoded password. |
+
+## Severity we override
+
+Bandit's severities are generic defaults. Two are re-rated for a web service:
+
+| Check | Bandit | Vemirix | Why |
+|---|---|---|---|
+| `B608` SQL injection | medium | **high** | SQL built by string interpolation is directly exploitable, and cross-tenant at minimum. |
+| `B113` request without timeout | medium | **low** | A robustness concern, not a security boundary. It must not outrank injection. |
+
+Overridden findings say so in their description.
+
+## One finding per problem
+
+A single hardcoded Stripe key can be detected four ways: the named Stripe
+pattern, the generic `secret = "..."` rule, the entropy detector, and Bandit's
+B105. They are one credential and one fix. Vemirix keeps the most specific
+detector per (file, line) for credential findings, because that is the one that
+names what to rotate.
+
+This collapsing applies only to credentials. Two static-analysis findings on
+one line are usually two different problems — `requests.get(url, verify=False)`
+is both a TLS failure and a missing timeout, and fixing one should not hide the
+other.
+
+## Evidence is masked before storage
+
+Credential material is redacted in `app/scanners/normalize.py` before a finding
+reaches the database, the PDF, the API or any model prompt. Masking is
+unconditional across every category. An earlier version masked only findings
+filed under `secrets`, which meant Bandit's hardcoded-password checks (filed
+under `auth`) persisted the raw source line — the password in clear text. If
+you are extending the scanners, this is the one place that has to be right.
+
+## Measuring all of this
+
+`evals/` holds a labelled corpus and the harness that scores it:
+
+```bash
+make eval            # precision, recall, F1, duplicates per case
+make eval-check      # non-zero exit on regression (used in CI)
+```
+
+Every rule on this page is represented by a case. Cases marked *provenance* in
+`labels.json` were reduced from false positives found by scanning real
+third-party packages, not invented — a benchmark that is easier than reality
+reports a product that is better than reality.

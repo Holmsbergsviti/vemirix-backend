@@ -44,6 +44,9 @@ class ScanJobOut(BaseModel):
     id: str
     status: str
     risk_score: int | None
+    # Carried in the history shape too: this endpoint is what a trend chart is
+    # drawn from, so it is exactly where two formulas would get compared.
+    score_version: int | None
     findings_count: int
     critical_count: int
     high_count: int
@@ -102,6 +105,7 @@ async def get_repo_scan_history(
     return [
         ScanJobOut(
             id=j.id, status=j.status, risk_score=j.risk_score,
+            score_version=j.score_version,
             findings_count=j.findings_count, critical_count=j.critical_count,
             high_count=j.high_count, commit_hash=j.commit_hash, branch=j.branch,
             created_at=j.created_at.isoformat(),

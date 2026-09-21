@@ -101,6 +101,23 @@ Two of these are worth fixing in the API rather than absorbing in the client:
 Small, high-leverage improvements on the existing base.
 
 - [x] **Cut SAST noise** — exclude tests/vendored code from Bandit.
+- [x] **Signal quality pass** (20.09.2026) — unconditional evidence masking,
+      confidence wired through, `.vemirixignore`, non-live credential signals,
+      CVSS vectors parsed, lockfile-aware dependency resolution, risk score
+      recalibrated. See `docs/scanning.md` and `app/ai/risk_score.py`.
+- [ ] **Scan git history, not just the checkout.** The worker clones with
+      `--depth=1`, so the scanners only ever see the tip. A credential that was
+      committed and later removed is still exposed — it is reachable in every
+      existing clone via `git log -p`, and it is the single most common way
+      secrets stay live after someone "deleted" them. Vemirix is blind to all
+      of it, and an audit of this repository's own history had to be done by
+      hand for that reason. Needs: a full or windowed clone, blob-level
+      deduplication so one secret across forty commits is one finding, and a
+      budget so history depth is a plan lever rather than an unbounded cost.
+      Arguably the highest-value scanner work outstanding — it is the thing a
+      paying user cannot easily do for themselves.
+- [ ] **Pin this repository's own dependencies.** 34 are declared as `>=` with
+      no lockfile, so none of them are checked. Commit a lockfile.
 - [ ] **Activate the AI layer in prod** — provider keys + prompt tuning; cache explanations by fingerprint.
 - [ ] **Report delivery** — finish S3/R2 wiring; signed, expiring download links.
 - [ ] **Security hardening** (from `SECURITY.md`): encrypt GitHub tokens at rest (KMS/envelope), JWT revocation list on logout, per-endpoint rate limiting.

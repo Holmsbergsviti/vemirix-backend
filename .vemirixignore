@@ -1,0 +1,9 @@
+# Paths Vemirix should not scan in this repository.
+#
+# Syntax is a gitignore subset: `name/` for a directory anywhere, `/name/` to
+# anchor it to the repository root, globs on file names, and `!` to re-include.
+#
+# The benchmark corpus is deliberately full of planted credentials and insecure
+# code. Without this, Vemirix scans its own test fixtures and scores this
+# repository 100/CRITICAL on findings that are all intentional.
+/evals/corpus/

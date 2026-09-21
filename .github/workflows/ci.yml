@@ -38,3 +38,10 @@ jobs:
 
       - name: Run tests
         run: pytest -q
+
+      # Quality gate for the scanners themselves. Fails the build if precision
+      # or recall fell, or if false positives or duplicates rose, against
+      # evals/baseline.json. A scanner change that regresses signal quality
+      # should not merge silently. See docs/scanning.md.
+      - name: Scanner quality gate
+        run: python -m evals.run_eval --check --quiet
