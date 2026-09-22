@@ -65,6 +65,7 @@ actual service names if you renamed them).
 | `WORKER_MODE` | `false` |
 | `APP_ENV` | `production` |
 | `APP_SECRET_KEY` | *(a long random string — run `make secret` locally)* |
+| `ENCRYPTION_KEYS` | *(a Fernet key — see the warning below)* |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
 | `REDIS_URL` | `${{Redis.REDIS_URL}}` |
 | `APP_BASE_URL` | *(the API's public URL — fill in after step 5)* |
@@ -78,7 +79,27 @@ actual service names if you renamed them).
 
 **`vemirix-worker` — Variables:** the same as above **except** set
 `WORKER_MODE=true`, and it does **not** need `APP_BASE_URL` / `FRONTEND_URL`.
-It **does** need `DATABASE_URL`, `REDIS_URL`, `APP_SECRET_KEY`, the GitHub creds,
+> ### Set `ENCRYPTION_KEYS` before you deploy, not after
+>
+> Generate it with:
+>
+> ```bash
+> python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+> ```
+>
+> Set it on **both** the API and the worker — they share a database, so a token
+> written by one is read by the other.
+>
+> Startup runs `alembic upgrade head`, and migration `0003` encrypts any GitHub
+> tokens still stored in plaintext. If there are rows to convert and no key is
+> set, **the migration fails and the deploy fails with it.** That is deliberate:
+> the alternative is a migration that reports success while leaving live
+> credentials in the clear. Set the variable first and the deploy is uneventful.
+>
+> Losing this key means every stored GitHub token becomes unreadable and every
+> user has to reconnect GitHub. Keep it wherever you keep `APP_SECRET_KEY`.
+
+It **does** need `DATABASE_URL`, `REDIS_URL`, `APP_SECRET_KEY`, `ENCRYPTION_KEYS`, the GitHub creds,
 any AI keys, and the same `STORAGE_BACKEND` settings.
 
 > The app auto-normalizes the Postgres URL (`postgresql://` → `postgresql+asyncpg://`)

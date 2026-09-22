@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import v1_router
 from app.core.config import settings
+from app.core.crypto import is_configured
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 
@@ -30,7 +31,18 @@ async def lifespan(app: FastAPI):
         "Vemirix starting",
         env=settings.app_env,
         base_url=settings.app_base_url,
+        encryption="configured" if is_configured() else "NOT CONFIGURED",
     )
+    if not is_configured():
+        # Not fatal: everything that does not touch a stored secret still
+        # works, and taking the API down on a config gap is its own outage.
+        # But GitHub sign-in will fail, so say so once, loudly, at the only
+        # moment anyone is reading the logs.
+        logger.error(
+            "ENCRYPTION_KEYS is not set. GitHub sign-in will fail rather than store a "
+            "token in plaintext. Generate a key with: "
+            'python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"'
+        )
     yield
     logger.info("Vemirix shutting down")
 

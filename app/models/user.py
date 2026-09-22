@@ -10,6 +10,7 @@ from __future__ import annotations
 from sqlalchemy import Boolean, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.crypto import EncryptedText
 from app.db.base import Base, TimestampMixin, new_uuid
 
 
@@ -48,8 +49,10 @@ class GitHubIdentity(Base, TimestampMixin):
     )
     github_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     github_login: Mapped[str] = mapped_column(String(200), nullable=False)
-    # Access token encrypted at rest in future; stored plaintext for v1.
-    access_token: Mapped[str] = mapped_column(Text, nullable=False)
+    # Encrypted at rest. The column type does the work, so assigning a plain
+    # token here still stores ciphertext -- see app/core/crypto.py for why
+    # that is a type and not a helper you have to remember to call.
+    access_token: Mapped[str] = mapped_column(EncryptedText, nullable=False)
     token_scope: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     user: Mapped[User] = relationship("User", back_populates="github_identity")

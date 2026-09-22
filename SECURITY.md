@@ -63,8 +63,21 @@ You will get an acknowledgement, and a fix or mitigation timeline.
 
 ## Known limitations (tracked for post-v1)
 
-- **GitHub OAuth tokens are stored plaintext at rest.** This is called out in
-  `app/models/user.py`; encrypting them (envelope encryption / KMS) is planned.
+- ~~**GitHub OAuth tokens are stored plaintext at rest.**~~ Fixed 21.09.2026.
+  Encrypted with Fernet via a `MultiFernet` keyring from `ENCRYPTION_KEYS`
+  (first key encrypts, all are tried on read, which is what makes rotation
+  possible). The encryption is a SQLAlchemy column type rather than a helper
+  function, so a call site cannot forget to apply it. Migration `0003` converts
+  rows written before the change, and refuses to report success if it finds
+  plaintext it cannot convert.
+
+  **What this does and does not protect against.** It protects a database dump,
+  backup or replica — the realistic exposure. It does not protect against an
+  attacker who already has the running process, because the key is in that
+  process's environment alongside the database credentials. Real envelope
+  encryption with a KMS would narrow that, and the deployment has no KMS;
+  moving to one means changing `_keyring()` in `app/core/crypto.py` and nothing
+  else.
 - **Logout is client-side only.** JWTs are stateless with no server-side
   blocklist, so a token remains valid until it expires. A revocation list is
   planned.
