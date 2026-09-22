@@ -129,6 +129,14 @@ class RiskBreakdown:
     score_version: int = SCORE_VERSION
 
 
+def band_for_score(score: int) -> str:
+    """
+    The band a 0-100 score falls in. Public because the report service and the
+    frontend both need it, and three copies of a threshold is how they drift.
+    """
+    return _label(score)
+
+
 def _label(score: int) -> str:
     if score >= 80:
         return "Critical"

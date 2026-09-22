@@ -7,11 +7,11 @@ Purpose:
 from __future__ import annotations
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.api.deps import CurrentUser, DBDep
-from app.core.errors import NotFoundError, ScanError
+from app.core.errors import NotFoundError
+from app.models.scan_job import ScanStatus
 from app.services.scan_service import cancel_scan, create_scan_job, get_scan_job, list_findings
 
 router = APIRouter(prefix="/scans", tags=["scans"])
@@ -114,25 +114,38 @@ async def get_findings(scan_id: str, current_user: CurrentUser, db: DBDep):
 
 @router.get("/{scan_id}/report")
 async def download_report(scan_id: str, current_user: CurrentUser, db: DBDep):
-    from fastapi.responses import RedirectResponse
+    """
+    The PDF report, rendered now from the scan and its findings.
 
+    Nothing is read from disk. The worker and the API are separate services
+    with separate filesystems, so a file the worker wrote is not a file the API
+    can serve -- which is why this endpoint returned "PDF file not found on
+    disk." for every scan until 22.09.2026. See app/services/report_service.py.
+    """
+    from fastapi.responses import RedirectResponse, Response
+
+    from app.services.report_service import render_pdf_for_scan
     from app.services.storage_service import get_pdf_download_url, is_s3_backend
 
     job = await get_scan_job(db, scan_id, current_user.id)
-    if not job.pdf_path:
-        raise NotFoundError("PDF report is not yet available for this scan.")
+    if job.status != ScanStatus.SUCCEEDED:
+        raise NotFoundError(
+            f"This scan has not produced a report: its status is '{job.status}'."
+        )
 
-    if is_s3_backend():
-        # Return a short-lived presigned URL
-        url = await get_pdf_download_url(job.pdf_path)
-        return RedirectResponse(url=url, status_code=302)
+    # When object storage is configured the worker has already uploaded a copy;
+    # hand out a short-lived presigned URL rather than re-rendering.
+    if is_s3_backend() and job.pdf_path:
+        return RedirectResponse(url=await get_pdf_download_url(job.pdf_path), status_code=302)
 
-    # Local storage: serve the file directly
-    import os
-    if not os.path.exists(job.pdf_path):
-        raise ScanError("PDF file not found on disk.")
-    return FileResponse(
-        path=job.pdf_path,
+    pdf_bytes = await render_pdf_for_scan(db, scan_id)
+    return Response(
+        content=pdf_bytes,
         media_type="application/pdf",
-        filename=f"vemirix-report-{scan_id[:8]}.pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="vemirix-report-{scan_id[:8]}.pdf"',
+            # Derived from data that can change (a suppressed finding, a
+            # rescored job), so it must not be cached by an intermediary.
+            "Cache-Control": "private, no-store",
+        },
     )

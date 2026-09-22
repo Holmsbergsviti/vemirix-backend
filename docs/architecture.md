@@ -23,10 +23,11 @@ GitHub OAuth → API (FastAPI) → Job Queue (Redis/ARQ) → Worker
                                                             ↓
                                            Store Findings (PostgreSQL)
                                                             ↓
-                                               Generate PDF (WeasyPrint)
-                                                            ↓
-                                              Upload PDF (S3 / local)
+                                    (S3 only) Render + upload a PDF copy
 ```
+
+The report itself is **not** produced here. It is rendered by the API, from the
+database, when someone asks for one — see *Reports* below.
 
 ---
 
@@ -62,9 +63,8 @@ Runs as a separate process via ARQ (async Redis queue).
 5. Normalize raw findings (dedup by fingerprint, mask secrets evidence)
 6. Run AI engine (risk score, executive summary, per-finding explanations, fix plan)
 7. Persist `Finding` rows to PostgreSQL
-8. Render PDF via Jinja2 + WeasyPrint
-9. Upload PDF via storage service (local or S3/R2)
-10. Mark job `completed`, clean up temp dir
+8. If `STORAGE_BACKEND=s3`, render a PDF copy and upload it
+9. Mark job `succeeded`, clean up temp dir
 
 Any exception → job marked `failed`, error stored in `error_message`.
 
@@ -108,16 +108,35 @@ Runs after scanning. Accepts a list of `CanonicalFinding` objects and returns `A
 
 ---
 
+### Reports (`app/services/report_service.py`)
+
+`GET /scans/{id}/report` renders the PDF **on request**, from the scan and its
+findings, in a threadpool (~0.75s). Nothing is read from disk.
+
+This is deliberate, and it is a correction. Reports used to be rendered by the
+worker and written to `clone_base_dir/reports/`. The API and the worker are
+separate services with separate filesystems, so the API could never read that
+file and every download failed with "PDF file not found on disk." Local storage
+only ever worked on a laptop running both processes.
+
+A report is a pure function of data already in Postgres, so rendering it on
+demand removes the failure mode rather than relocating it: nothing to lose to a
+redeploy, nothing to go stale when a finding is suppressed, and no PDF rendered
+for the scans nobody downloads.
+
 ### Storage (`app/services/storage_service.py`)
 
-Abstracts PDF storage:
+Optional. Only used when `STORAGE_BACKEND=s3`, in which case the worker uploads
+a copy and the API answers with a presigned URL instead of rendering. It is an
+optimisation for volume, not a requirement.
 
-| Backend | When | How |
-|---|---|---|
-| `local` | dev | writes to `/tmp/vemirix-clones/reports/` |
-| `s3` | production | uploads to S3 or Cloudflare R2; returns presigned URL |
+| Backend | Effect |
+|---|---|
+| `local` *(default)* | nothing is stored; the API renders each report on request |
+| `s3` | worker uploads to S3 / Cloudflare R2; API returns a presigned URL |
 
-Set via `STORAGE_BACKEND` env var.
+`local` must not be read as "stores files locally in production" — with two
+services that cannot work, which is what the bug above was.
 
 ---
 

@@ -31,7 +31,7 @@ from app.scanners.python.sast import SASTScanner
 from app.scanners.python.secrets import SecretsScanner
 from app.services.ai_usage_service import record_usage
 from app.services.report_service import build_report_context, get_scan_with_findings, render_pdf
-from app.services.storage_service import upload_pdf
+from app.services.storage_service import is_s3_backend, upload_pdf
 
 logger = get_logger(__name__)
 
@@ -184,17 +184,24 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                 job.fix_plan = analysis.fix_plan.model_dump_json()
             await db.commit()
 
-            # Generate PDF and upload to storage
-            try:
-                full_job = await get_scan_with_findings(db, job.id)
-                context = build_report_context(full_job)
-                pdf_bytes = render_pdf(context)
-
-                storage_key = await upload_pdf(job.id, pdf_bytes)
-                job.pdf_path = storage_key
-                logger.info("PDF stored", key=storage_key)
-            except Exception as e:
-                logger.error("PDF generation failed", job_id=scan_job_id, error=str(e))
+            # Reports are rendered by the API when someone asks for one, from
+            # the scan and findings that were just written. Rendering here only
+            # makes sense when there is object storage to put the result in:
+            # with local storage the file lands on this worker's disk, which
+            # the API -- a separate service -- cannot read. That is what made
+            # every report download fail. See app/services/report_service.py.
+            if is_s3_backend():
+                try:
+                    full_job = await get_scan_with_findings(db, job.id)
+                    context = build_report_context(full_job)
+                    pdf_bytes = render_pdf(context)
+                    storage_key = await upload_pdf(job.id, pdf_bytes)
+                    job.pdf_path = storage_key
+                    logger.info("PDF stored", key=storage_key)
+                except Exception as e:
+                    # Still non-fatal: the scan succeeded, and the API can
+                    # render the report on demand without this copy.
+                    logger.error("PDF upload failed", job_id=scan_job_id, error=str(e))
 
             job.status = ScanStatus.SUCCEEDED
             job.finished_at = datetime.now(UTC)

@@ -19,6 +19,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libgdk-pixbuf-2.0-0 \
         libcairo2 \
         libffi8 \
+        # WeasyPrint warns that this will be required by future versions, and
+        # a report that stops rendering after an unrelated base-image bump is
+        # an expensive way to find that out.
+        libharfbuzz-subset0 \
         # Fonts for PDF
         fonts-liberation \
         fonts-dejavu-core \
