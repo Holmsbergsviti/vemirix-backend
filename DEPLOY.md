@@ -66,6 +66,18 @@ actual service names if you renamed them).
 | `APP_ENV` | `production` |
 | `APP_SECRET_KEY` | *(a long random string — run `make secret` locally)* |
 | `ENCRYPTION_KEYS` | *(a Fernet key — see the warning below)* |
+
+> ### `STORAGE_BACKEND=local` does not work across two services
+>
+> The API and the worker are separate services with separate filesystems. A PDF
+> the worker writes to its own disk is not a file the API can serve, so local
+> storage only ever worked on a laptop running both.
+>
+> This no longer breaks downloads: the API renders reports on demand from the
+> database, so **no storage backend is required at all**. Set
+> `STORAGE_BACKEND=s3` (with the `S3_*` variables) only when you want stored
+> copies and presigned links — at which point the worker uploads them and the
+> API redirects instead of rendering.
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
 | `REDIS_URL` | `${{Redis.REDIS_URL}}` |
 | `APP_BASE_URL` | *(the API's public URL — fill in after step 5)* |

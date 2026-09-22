@@ -145,6 +145,41 @@ All v1 deliverables are **complete**. Grouped by area:
 
 ## 8) Change Log
 
+- **PDF reports fixed: rendered on demand instead of stored** (22.09.2026).
+  Report downloads had never worked in production, for every scan ever run.
+
+  **Why.** The worker rendered the PDF at the end of each scan and wrote it to
+  `clone_base_dir/reports/` — its own container's disk. The API, a separate
+  Railway service with a separate filesystem, then looked for that path, did
+  not find it, and returned "PDF file not found on disk." `STORAGE_BACKEND=local`
+  cannot work across two services; it only ever worked on a laptop running both.
+
+  **Why nothing caught it.** The unit tests for rendering passed, and the unit
+  tests for storage passed. Neither crossed the boundary the bug lived on. The
+  failure was also swallowed: PDF generation sat inside a `try/except` that
+  logged and moved on, so a broken feature looked like a working scan.
+
+  **The fix removes the storage rather than repairing it.** A report is a pure
+  function of a scan and its findings, both in Postgres, and the API image
+  already has WeasyPrint and the template. It now renders on request, in a
+  threadpool so a ~0.75s render does not block the event loop. Nothing is
+  stored, so nothing can be missing, lost to a redeploy, or stale after a
+  finding is suppressed — and the scan path no longer renders a PDF on every
+  scan that nobody downloads. Object storage stays supported and is now what it
+  should always have been: an optimisation for volume, not a requirement.
+
+  Four endpoint tests cover it, including one that asserts a download works
+  with nothing on disk and one with a stale `pdf_path` left over from the old
+  behaviour.
+
+  Also: `_risk_label` in the report service was a third copy of the band
+  thresholds, beside `app/ai/risk_score.py` and the frontend's `severity.ts`.
+  It now calls the canonical one, with a test that they agree — a band on a PDF
+  disagreeing with the UI is the kind of thing nobody reports and everybody
+  notices. And `libharfbuzz-subset0` is now in the Dockerfile, because
+  WeasyPrint warns it will be required and a report that stops rendering after
+  an unrelated base-image bump is an expensive way to learn that.
+
 - **GitHub OAuth tokens encrypted at rest** (21.09.2026). `github_identities.access_token`
   held raw tokens as plaintext `Text`. Those carry `repo` scope, so the column
   was read access to every private repository every connected user had linked —

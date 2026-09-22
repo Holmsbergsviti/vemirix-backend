@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import json
 
+import pytest
+from httpx import AsyncClient
+
+from app.ai.risk_score import band_for_score
 from app.models.finding import Finding
 from app.models.repo import Repo
 from app.models.scan_job import ScanJob
-from app.services.report_service import _risk_label, build_report_context
+from app.services.report_service import build_report_context
 
 
 def _finding(severity: str, title: str, suppressed: bool = False) -> Finding:
@@ -53,11 +57,24 @@ def _job() -> ScanJob:
 
 
 def test_risk_label_bands():
-    assert _risk_label(85) == "Critical"
-    assert _risk_label(65) == "High"
-    assert _risk_label(45) == "Moderate"
-    assert _risk_label(25) == "Low"
-    assert _risk_label(5) == "Minimal"
+    assert band_for_score(85) == "Critical"
+    assert band_for_score(65) == "High"
+    assert band_for_score(45) == "Moderate"
+    assert band_for_score(25) == "Low"
+    assert band_for_score(5) == "Minimal"
+
+
+def test_the_report_uses_the_same_bands_as_the_score():
+    """
+    The report service kept its own copy of these thresholds, which is two
+    copies too many -- the frontend has one as well. A band shown on a PDF that
+    disagrees with the one shown in the UI is the kind of inconsistency nobody
+    reports and everybody notices.
+    """
+    from app.ai.risk_score import _label
+
+    for score in (0, 19, 20, 39, 40, 59, 60, 79, 80, 100):
+        assert band_for_score(score) == _label(score)
 
 
 def test_build_report_context_excludes_suppressed_and_sorts():
@@ -77,3 +94,113 @@ def test_build_report_context_parses_json_blocks():
     assert ctx["risk_label"] == "High"      # score 72
     assert ctx["executive_summary"]["overview"] == "ok"
     assert ctx["fix_plan"]["summary"] == "s"
+
+
+# ── The report endpoint ───────────────────────────────────────────────────────
+#
+# These exist because the failure they cover was invisible to every other test.
+# The worker wrote the PDF to its own container's disk and the API looked for it
+# on its own, so downloads failed for every scan ever run while the unit tests
+# for rendering and for storage both passed. Neither one crossed the boundary
+# where the bug lived.
+
+async def _succeeded_scan(db_session, workspace, *, pdf_path=None):
+    from app.db.base import new_uuid
+    from app.models.finding import Finding
+    from app.models.repo import Repo
+    from app.models.scan_job import ScanJob
+
+    repo = Repo(
+        id=new_uuid(), workspace_id=workspace.id, github_repo_id=4242,
+        full_name="acme/billing-api", owner="acme", name="billing-api",
+        is_private=True, default_branch="main",
+    )
+    db_session.add(repo)
+    await db_session.flush()
+
+    job = ScanJob(
+        id=new_uuid(), repo_id=repo.id, status="succeeded", mode="safe",
+        risk_score=81, score_version=2, findings_count=1, critical_count=1,
+        commit_hash="8c41f0a", branch="main", pdf_path=pdf_path,
+    )
+    db_session.add(job)
+    await db_session.flush()
+
+    db_session.add(Finding(
+        id=new_uuid(), scan_job_id=job.id, category="secrets", severity="critical",
+        confidence=0.95, title="Stripe live secret key committed to source",
+        description="A Stripe live-mode secret key is hardcoded.",
+        file_path="app/payments/stripe_client.py", line_start=14,
+        evidence='STRIPE_SECRET_KEY = "sk_l****REDACTED****"',
+        remediation="Revoke and rotate the key.", fingerprint="fp-report-1",
+    ))
+    await db_session.commit()
+    return job
+
+
+@pytest.mark.asyncio
+async def test_report_downloads_with_nothing_stored_on_disk(
+    client: AsyncClient, auth_headers, test_workspace, db_session
+):
+    """
+    The scan has no pdf_path and no file exists anywhere. A report must still
+    download, because it is rendered from the database on request.
+    """
+    job = await _succeeded_scan(db_session, test_workspace, pdf_path=None)
+
+    resp = await client.get(f"/api/v1/scans/{job.id}/report", headers=auth_headers)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == "application/pdf"
+    assert resp.content.startswith(b"%PDF-"), "not a PDF"
+    assert len(resp.content) > 1000
+    assert job.id[:8] in resp.headers["content-disposition"]
+
+
+@pytest.mark.asyncio
+async def test_report_does_not_read_a_stale_path_from_another_container(
+    client: AsyncClient, auth_headers, test_workspace, db_session
+):
+    """
+    A pdf_path left over from the old behaviour points at a file on the
+    worker's filesystem. The API must ignore it and render, not 500.
+    """
+    job = await _succeeded_scan(
+        db_session, test_workspace, pdf_path="/tmp/vemirix-clones/reports/gone.pdf"
+    )
+
+    resp = await client.get(f"/api/v1/scans/{job.id}/report", headers=auth_headers)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.content.startswith(b"%PDF-")
+
+
+@pytest.mark.asyncio
+async def test_report_refuses_a_scan_that_has_not_succeeded(
+    client: AsyncClient, auth_headers, test_workspace, db_session
+):
+    from app.db.base import new_uuid
+    from app.models.repo import Repo
+    from app.models.scan_job import ScanJob
+
+    repo = Repo(
+        id=new_uuid(), workspace_id=test_workspace.id, github_repo_id=4343,
+        full_name="acme/other", owner="acme", name="other",
+        is_private=False, default_branch="main",
+    )
+    db_session.add(repo)
+    await db_session.flush()
+    job = ScanJob(id=new_uuid(), repo_id=repo.id, status="running", mode="safe")
+    db_session.add(job)
+    await db_session.commit()
+
+    resp = await client.get(f"/api/v1/scans/{job.id}/report", headers=auth_headers)
+    assert resp.status_code == 404
+    assert "running" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_report_requires_auth(client: AsyncClient, test_workspace, db_session):
+    job = await _succeeded_scan(db_session, test_workspace)
+    resp = await client.get(f"/api/v1/scans/{job.id}/report")
+    assert resp.status_code == 401

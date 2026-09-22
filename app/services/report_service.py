@@ -4,6 +4,27 @@ Report generation service.
 Purpose:
 - Assembles report data from a completed scan job.
 - Renders the HTML template and converts it to PDF using WeasyPrint.
+
+## Why reports are rendered on demand
+
+A report is a pure function of a scan and its findings, both of which live in
+Postgres. It used to be rendered by the worker at the end of every scan and
+written to `clone_base_dir/reports/` -- the worker's own disk.
+
+The API and the worker are separate services with separate filesystems, so the
+API then looked for that file, did not find it, and returned "PDF file not
+found on disk." for every scan ever run. Local storage cannot work across two
+containers; it only ever worked on a laptop running both.
+
+Rendering in the API when someone asks removes the problem rather than moving
+it: nothing is stored, so nothing can be missing, lost to a redeploy, or stale
+after a finding is suppressed. It costs about 0.75s of CPU per download, for a
+paid-tier feature nobody downloads on most scans -- against rendering one on
+*every* scan, downloaded or not.
+
+Object storage stays supported: with `STORAGE_BACKEND=s3` the worker uploads a
+copy and the API hands out a presigned URL, which is the right shape once
+volume justifies it.
 """
 from __future__ import annotations
 
@@ -15,6 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.ai.risk_score import band_for_score
 from app.core.errors import NotFoundError, ScanError
 from app.core.logging import get_logger
 from app.models.scan_job import ScanJob
@@ -65,7 +87,7 @@ def build_report_context(job: ScanJob) -> dict:
         "repo_name": job.repo.full_name if job.repo else "Unknown Repository",
         "scan_id": job.id,
         "risk_score": job.risk_score or 0,
-        "risk_label": _risk_label(job.risk_score or 0),
+        "risk_label": band_for_score(job.risk_score or 0),
         "commit_hash": job.commit_hash,
         "branch": job.branch,
         "finished_at": job.finished_at,
@@ -81,16 +103,9 @@ def build_report_context(job: ScanJob) -> dict:
     }
 
 
-def _risk_label(score: int) -> str:
-    if score >= 80:
-        return "Critical"
-    if score >= 60:
-        return "High"
-    if score >= 40:
-        return "Moderate"
-    if score >= 20:
-        return "Low"
-    return "Minimal"
+# _risk_label used to live here as a third copy of the band thresholds, beside
+# app/ai/risk_score.py and the frontend's severity.ts. Two copies is already one
+# too many; it now calls the canonical one.
 
 
 def render_pdf(context: dict) -> bytes:
@@ -106,3 +121,19 @@ def render_pdf(context: dict) -> bytes:
     pdf_bytes = HTML(string=html_str, base_url=str(_TEMPLATES_DIR)).write_pdf()
     logger.info("PDF rendered", scan_id=context.get("scan_id"), size_bytes=len(pdf_bytes))
     return pdf_bytes
+
+
+async def render_pdf_for_scan(db: AsyncSession, scan_id: str) -> bytes:
+    """
+    Render a scan's report, now, from the database.
+
+    WeasyPrint is synchronous and takes the better part of a second, so it runs
+    in the default executor. Doing it inline would block the event loop for
+    every other request on the worker process for that whole time.
+    """
+    import asyncio
+
+    job = await get_scan_with_findings(db, scan_id)
+    context = build_report_context(job)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, render_pdf, context)
