@@ -145,6 +145,50 @@ All v1 deliverables are **complete**. Grouped by area:
 
 ## 8) Change Log
 
+- **Secrets and dependencies now work in any language** (22.09.2026). Static
+  analysis stays Python-only, and a scan now says so instead of returning
+  nothing for the rest.
+
+  **Secrets was never language-specific** — an AWS key looks the same in Go as
+  in Python. It was Python-flavoured because its *file extension list* was, so
+  a JavaScript repository with a committed Stripe key reported nothing at all.
+  Widened to ~60 extensions; the assignment rule learned `:=` (Go), `=>` (Ruby)
+  and `"key": "value"` (JSON/TS); and test-file conventions are now recognised
+  per language — `config_test.go`, `billing.test.ts`, `user_spec.rb`,
+  `UserTest.java`, `testdata/`. A scanner that only knows `test_x.py` reports a
+  Go fixture as a critical leak.
+
+  **Dependencies** grew a shared ecosystem registry (`app/scanners/ecosystems.py`)
+  covering npm (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`), Go
+  (`go.mod`, `go.sum`), RubyGems, Maven, Cargo, NuGet, Packagist and Pipenv
+  alongside PyPI. Go versions are normalised — go.mod writes `v1.9.1`, OSV
+  records `1.7.7`, and querying with the prefix matches nothing, which in a
+  vulnerability scanner reads as "you are fine".
+
+  **New corpus cases for JavaScript and Go**, because the eval corpus is
+  per-language and precision measured on Python says nothing about TypeScript.
+  It earned its keep immediately: the extension-list edit silently failed to
+  apply and the corpus reported 0/5 on the new cases within seconds.
+
+  **The precision finding that matters.** Scanning every package installed in
+  this project produced **6,910 findings, of which 6,561 came from one rule** —
+  `token = "..."` firing on things like
+  `REVISION_SCRIPT_TOKEN = "REVISION_SCRIPT_FILENAME"`. 95% of the output,
+  essentially all wrong, and the curated corpus could never have found it: the
+  shape only appears at the scale of real libraries.
+
+  Fixed by judging the *value* rather than the name — a name like
+  `STRIPE_SECRET_KEY` is exactly what a real credential is called, so it cannot
+  discriminate. Plus two smaller classes: a PEM header inside a string literal
+  is how every library that *parses* PEM declares it (26 findings against
+  `cryptography`, `rsa`, `ecdsa`), and `AKIA` + 16 uppercase characters occurs
+  by chance inside base64 font data.
+
+  **6,910 → 455, with zero criticals**, while the corpus stayed at 100%
+  precision and 100% recall and 175 tests pass. Worth recording as a method:
+  a benchmark and a large body of real code answer different questions, and
+  this product needs both.
+
 - **PDF reports fixed: rendered on demand instead of stored** (22.09.2026).
   Report downloads had never worked in production, for every scan ever run.
 
