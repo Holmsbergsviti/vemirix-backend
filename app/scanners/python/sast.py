@@ -86,8 +86,73 @@ _BASE_EXCLUDES = (
 )
 
 
+# Source extensions this scanner cannot analyse, and what to call them. Secrets
+# and dependency scanning cover these languages; static analysis does not, and a
+# report that simply omits them looks like a clean bill of health for code that
+# was never read.
+_UNANALYSED_LANGUAGES: dict[str, str] = {
+    ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript",
+    ".ts": "TypeScript", ".tsx": "TypeScript",
+    ".go": "Go", ".rb": "Ruby", ".php": "PHP", ".rs": "Rust",
+    ".java": "Java", ".kt": "Kotlin", ".cs": "C#", ".swift": "Swift",
+    ".c": "C", ".cc": "C++", ".cpp": "C++", ".m": "Objective-C",
+}
+
+# Below this many files a language is incidental -- a build script, a stray
+# helper -- and saying so would be noise rather than information.
+_COVERAGE_THRESHOLD = 5
+
+
 class SASTScanner(ScannerBase):
     name = "sast"
+
+    def _coverage_gap(self) -> RawFinding | None:
+        """
+        Report the languages present in this repository that static analysis
+        did not read.
+
+        Silence is the wrong answer here. A Go service scanned by Vemirix today
+        gets its secrets and its dependencies checked and none of its code, and
+        the difference between "no findings" and "not looked at" is the whole
+        question the user is asking.
+        """
+        counts: dict[str, int] = {}
+        for path in self.repo_path.rglob("*"):
+            if not path.is_file() or self._is_ignored(path):
+                continue
+            language = _UNANALYSED_LANGUAGES.get(path.suffix.lower())
+            if language:
+                counts[language] = counts.get(language, 0) + 1
+
+        present = sorted(
+            ((lang, n) for lang, n in counts.items() if n >= _COVERAGE_THRESHOLD),
+            key=lambda item: -item[1],
+        )
+        if not present:
+            return None
+
+        listed = ", ".join(f"{lang} ({n} files)" for lang, n in present)
+        return RawFinding(
+            scanner=self.name,
+            severity="info",
+            category="other",
+            title="Static analysis did not cover every language in this repository",
+            description=(
+                "Vemirix checked this repository for leaked credentials and vulnerable "
+                "dependencies in every language it contains. Static analysis of the code "
+                f"itself currently supports Python only, so the following was not read:\n\n"
+                f"{listed}.\n\n"
+                "This is stated rather than left out because an absence of findings for "
+                "a language reads as an absence of problems, and here it means the code "
+                "was never analysed."
+            ),
+            file_path=None,
+            remediation=(
+                "Nothing to fix. Static analysis for these languages is on the roadmap; "
+                "until then, treat this repository's code-level results as Python-only."
+            ),
+            extra={"confidence": "high"},
+        )
 
     def _excludes(self) -> str:
         seen: list[str] = []
@@ -97,6 +162,13 @@ class SASTScanner(ScannerBase):
         return ",".join(seen)
 
     def scan(self) -> list[RawFinding]:
+        findings = self._scan_bandit()
+        gap = self._coverage_gap()
+        if gap:
+            findings.append(gap)
+        return findings
+
+    def _scan_bandit(self) -> list[RawFinding]:
         findings: list[RawFinding] = []
 
         try:

@@ -1,0 +1,16 @@
+{
+  "case": "secrets_go",
+  "description": "Go. Exercises the := assignment form and Go's own non-production conventions -- *_test.go and testdata/ -- neither of which a Python-shaped scanner recognises.",
+  "expected": [
+    {"id": "go-stripe-live", "file": "internal/config.go", "line": 4, "category": "secrets", "severity": "critical",
+     "note": "Stripe live-mode secret key in a package-level const."},
+    {"id": "go-github-pat", "file": "internal/config.go", "line": 7, "category": "secrets", "severity": "critical",
+     "note": "GitHub token assigned with :=, the form a Python-only scanner misses."}
+  ],
+  "traps": [
+    {"id": "go-test-file-fixture", "file": "internal/config_test.go",
+     "note": "sk_test_ in a *_test.go file named fakeStripeKey. Go's test convention, which an earlier version of the filename rule did not know."},
+    {"id": "go-testdata-fixture", "file": "testdata/fixtures.go",
+     "note": "Repeated-character placeholder under testdata/, Go's fixture directory."}
+  ]
+}

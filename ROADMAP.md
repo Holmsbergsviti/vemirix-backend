@@ -122,6 +122,16 @@ Small, high-leverage improvements on the existing base.
 - [ ] **Report delivery** — finish S3/R2 wiring; signed, expiring download links.
 - [ ] **Security hardening** (from `SECURITY.md`): ~~encrypt GitHub tokens at rest~~ (done 21.09.2026 — Fernet keyring, `app/core/crypto.py`; KMS-backed envelope encryption remains the upgrade path), JWT revocation list on logout, per-endpoint rate limiting.
 - [ ] **Finding lifecycle** — suppressions, "won't fix", and a per-repo baseline so rescans only surface *new* issues. The `Finding` model already has `suppressed` / `suppressed_reason` columns that `FindingOut` does not return; the UI already renders a Suppress control, disabled, waiting on this.
+- [x] **Secrets + dependencies for 8 language ecosystems** (22.09.2026) — npm, Go,
+      RubyGems, Maven, Cargo, NuGet, Packagist alongside PyPI, with per-language
+      corpus cases. See `docs/scanning.md`.
+- [ ] **Static analysis beyond Python.** The obvious engine is closed off: Semgrep's
+      registry rules are licensed so that vendors cannot use them in competing SaaS
+      products, and Opengrep forks the engine but not the rules. So this is either
+      per-language analysers behind one normaliser (`gosec`, `find-sec-bugs`, ESLint
+      security plugins) or our own rule set against a permissive engine. The second
+      is slower and the better asset: the engine is a commodity, the rules are the
+      product. Either way each language needs its own eval corpus first.
 - [ ] **More scanners** — IaC/Dockerfile checks, `.env`/config misconfig, license flags.
 - [ ] **Quality harness** — benchmark repos with labeled findings; track precision/recall and false-positive rate release over release.
 

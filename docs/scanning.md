@@ -50,6 +50,48 @@ fixture is a real leaked AWS key, and attackers do not honour directory
 conventions. Instead, a test path counts as one signal that a credential is not
 live — see below.
 
+## Language support
+
+| | Secrets | Dependencies | Static analysis |
+|---|---|---|---|
+| Python | yes | PyPI | yes (Bandit) |
+| JavaScript / TypeScript | yes | npm | no |
+| Go | yes | Go modules | no |
+| Ruby | yes | RubyGems | no |
+| Java / Kotlin | yes | Maven | no |
+| PHP | yes | Packagist | no |
+| Rust | yes | crates.io | no |
+| C# / .NET | yes | NuGet | no |
+| Everything else | yes | no | no |
+
+Secret detection is language-agnostic and always was — an AWS key looks the
+same in Go as in Python. It was only Python-flavoured because its file
+extension list and its test-file conventions were.
+
+Dependency scanning covers whatever OSV covers; what each ecosystem needs is a
+parser for its lockfile. Resolution order is lockfile, then exact pins, then
+*reported as unresolved* — see **Dependencies** below.
+
+**Static analysis is Python-only, and a scan says so.** A repository with five
+or more source files in a language Bandit cannot read gets one `info` finding
+naming those languages. An absence of findings for a language otherwise reads
+as an absence of problems, when it means the code was never analysed.
+
+## Generated files
+
+Lockfiles, minified bundles, source maps and snapshots are full of base64 that
+is high-entropy by design — npm integrity hashes, Go module sums. The entropy
+detector is switched off for them.
+
+They are still scanned by the named-format patterns, because a lockfile can
+legitimately carry a private registry URL with a live token in it:
+
+```json
+"resolved": "https://ghp_xxxxxxxx@npm.acme.com/private-pkg.tgz"
+```
+
+Skipping those files wholesale would trade one false positive for a real miss.
+
 ## Credentials that are not credentials
 
 Roughly half of what a naive secrets scanner reports is not a secret. Vemirix
@@ -73,6 +115,27 @@ The policy:
   is the single exception to the two-signal rule, because it is not a heuristic.
   `AKIAIOSFODNN7EXAMPLE` appears in thousands of repositories and grants
   nothing.
+
+## The keyword rule judges the value, not the name
+
+`token = "..."` is the noisiest rule in the scanner, because the keyword can be
+the tail of an unrelated identifier and the value can be anything:
+
+```python
+REVISION_SCRIPT_TOKEN = "REVISION_SCRIPT_FILENAME"   # not a credential
+STRIPE_SECRET_KEY     = "sk_live_9Kq3ZmT7wR2bXvN8"   # a credential
+```
+
+The *name* cannot tell those apart — `STRIPE_SECRET_KEY` is exactly what a real
+credential is called. So the value is judged instead: a credential is at least
+12 characters, contains no spaces, and is not a constant name, a dotted import
+path, a URL or a word-shaped string.
+
+Measured against every package installed in this project, that one rule
+produced **6,561 of 6,910 findings — 95% of the output, essentially all of it
+wrong**. The gate took the total to 455, with no criticals at all. The curated
+corpus could not have found this: the shape only appears at the scale of real
+libraries, which is an argument for scanning real code as well as a benchmark.
 
 ## The entropy detector
 

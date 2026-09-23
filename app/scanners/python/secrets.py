@@ -30,18 +30,34 @@ from app.scanners.base import (
 
 # File extensions to scan
 _SCAN_EXTENSIONS = {
-    ".py", ".env", ".cfg", ".ini", ".toml", ".yaml", ".yml",
-    ".json", ".sh", ".bash", ".zsh", ".conf", ".config",
-    # Key material. Their absence is why a committed private key — one of the
-    # most serious findings there is — was invisible to this scanner until now.
+    # Python
+    ".py", ".pyi", ".pyx",
+    # JavaScript / TypeScript
+    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte",
+    # Go, Rust, JVM, .NET, Ruby, PHP, and the rest
+    ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".groovy",
+    ".cs", ".fs", ".vb", ".rb", ".rake", ".erb", ".php", ".swift",
+    ".ex", ".exs", ".dart", ".pl", ".pm", ".lua", ".r",
+    ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm",
+    ".sh", ".bash", ".zsh", ".fish", ".ps1", ".bat", ".cmd",
+    # Config and infrastructure, where credentials most often actually live
+    ".env", ".cfg", ".ini", ".toml", ".yaml", ".yml", ".json", ".json5",
+    ".conf", ".config", ".properties", ".xml", ".plist", ".hcl",
+    ".tf", ".tfvars", ".bicep", ".gradle", ".sbt",
+    # Key material. Their absence is why a committed private key, one of the
+    # most serious findings there is, was invisible to this scanner until now.
     ".pem", ".key", ".p12", ".pfx", ".pkcs12", ".jks", ".ppk", ".asc", ".gpg",
+    ".crt", ".cer", ".der", ".p8",
 }
 
 # Files worth scanning that have no extension, or an unpredictable one.
 _SCAN_FILENAMES = {
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
     ".netrc", "netrc", ".npmrc", ".pypirc", ".htpasswd",
-    "credentials", "dockercfg", ".dockercfg",
+    "credentials", "dockercfg", ".dockercfg", ".dockerconfigjson",
+    "dockerfile", "makefile", "procfile", "jenkinsfile",
+    ".bashrc", ".zshrc", ".profile", ".bash_profile",
+    ".git-credentials", ".s3cfg", ".boto", ".pgpass", ".my.cnf",
 }
 
 # Severity ranking, used when a non-live signal caps a finding.
@@ -57,20 +73,39 @@ def _cap_severity(severity: str, ceiling: str) -> str:
 
 # Pattern: (name, regex, severity, specificity)
 _SECRET_PATTERNS: list[tuple[str, re.Pattern, str, int]] = [
-    ("GitHub Personal Access Token", re.compile(r"ghp_[A-Za-z0-9]{36}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
-    ("GitHub OAuth Token", re.compile(r"gho_[A-Za-z0-9]{36}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
-    ("GitHub App Token", re.compile(r"(ghs_|ghu_)[A-Za-z0-9]{36}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
-    ("AWS Access Key ID", re.compile(r"AKIA[0-9A-Z]{16}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
+    ("GitHub Personal Access Token", re.compile(r"\bghp_[A-Za-z0-9]{36}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
+    ("GitHub OAuth Token", re.compile(r"\bgho_[A-Za-z0-9]{36}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
+    ("GitHub App Token", re.compile(r"\b(ghs_|ghu_)[A-Za-z0-9]{36}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
+    ("AWS Access Key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("AWS Secret Access Key", re.compile(r"(?i)aws.{0,20}secret.{0,20}['\"]([A-Za-z0-9/+]{40})['\"]"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("OpenAI API Key", re.compile(r"sk-[A-Za-z0-9]{20,}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("Anthropic API Key", re.compile(r"sk-ant-[A-Za-z0-9\-_]{20,}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
-    ("Google API Key", re.compile(r"AIza[0-9A-Za-z\-_]{35}"), "high", SPECIFICITY_NAMED_CREDENTIAL),
+    ("Google API Key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b"), "high", SPECIFICITY_NAMED_CREDENTIAL),
     ("Stripe Secret Key", re.compile(r"sk_(live|test)_[0-9a-zA-Z]{24,}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("Slack Token", re.compile(r"xox[baprs]-[0-9a-zA-Z\-]{10,}"), "high", SPECIFICITY_NAMED_CREDENTIAL),
-    ("Private key block", re.compile(r"-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"), "critical", SPECIFICITY_STRUCTURAL),
+    # Anchored, or followed by a key body. `_SK_START = b"-----BEGIN OPENSSH
+    # PRIVATE KEY-----"` is how every library that *parses* PEM declares the
+    # header, and matching it reported the cryptography, rsa and ecdsa packages
+    # as leaking keys. Real key material either starts the line, or is embedded
+    # with its base64 body on the same line (a JSON or YAML value).
+    # Anchored, or followed by a key body. `_SK_START = b"-----BEGIN OPENSSH
+    # PRIVATE KEY-----"` is how every library that *parses* PEM declares the
+    # header, and matching it bare reported the cryptography, rsa and ecdsa
+    # packages as leaking keys. Real key material either begins the line, or
+    # carries its base64 body on the same line (a JSON or YAML value).
+    ("Private key block", re.compile(
+        r"^\s*-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"
+        r"|-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----.{0,12}?[A-Za-z0-9+/]{40,}"
+    ), "critical", SPECIFICITY_STRUCTURAL),
     ("Hardcoded JWT", re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"), "medium", SPECIFICITY_STRUCTURAL),
     ("Generic password in assignment", re.compile(
-        r"(?i)(?:password|passwd|pwd|secret|token|api_key)\s*[=:]{1,2}\s*['\"]([^'\"]{8,})['\"]"
+        # Covers `password = "x"` (most languages), `password := "x"` (Go),
+        # `password == "x"` (comparisons), `password: "x"` (YAML/JSON/Ruby),
+        # `password => "x"` (Ruby/Puppet) and `password: "x"` (TS object literals).
+        r"(?i)(?:password|passwd|pwd|secret|token|api_key|apikey|auth_token|access_key)"
+        # An optional closing quote or bracket, so `\"api_key\": \"x\"` (JSON) and
+        # `config[:password] => \"x\"` (Ruby) match as readily as `password = \"x\"`.
+        r"[\"'\]]?\s*(?::=|=>|[=:]{1,2})\s*['\"]([^'\"]{8,})['\"]"
     ), "high", SPECIFICITY_KEYWORD_ASSIGNMENT),
 ]
 
@@ -94,11 +129,14 @@ _PLACEHOLDER_TOKENS = (
 )
 
 # Path segments whose contents are, by convention, not production configuration.
+# Conventions differ by language, so this covers several: `testdata/` is Go's,
+# `__tests__/` is JavaScript's, `spec/` is Ruby's, `src/test/` is Java's.
 _NON_PRODUCTION_SEGMENTS = {
-    "test", "tests", "testing", "__tests__", "spec", "specs",
+    "test", "tests", "testing", "__tests__", "spec", "specs", "testdata",
     "fixture", "fixtures", "factories", "mock", "mocks", "stub", "stubs",
     "doc", "docs", "documentation", "example", "examples", "sample", "samples",
     "demo", "demos", "migrations", "benchmark", "benchmarks", "bench",
+    "e2e", "integration-tests", "cypress", "playwright", "storybook",
 }
 
 # Identifier names that announce the value is not real.
@@ -107,6 +145,28 @@ _PLACEHOLDER_IDENTIFIER = re.compile(
 )
 
 _IDENTIFIER_BEFORE_MATCH = re.compile(r"""(?i)([A-Za-z_][\w\-\.]*)\s*["']?\s*[=:]\s*["']?\s*$""")
+
+# Test-file naming, across languages. Each ecosystem picked its own convention,
+# and a scanner that only knows Python's treats `config_test.go` as production
+# code. Covers test_x.py, conftest.py, x_test.go, x.test.ts, x.spec.js,
+# x_spec.rb, UserTest.java, BillingTests.cs.
+#
+# Separators are required on purpose. An earlier version matched a bare
+# `test\.[a-z]+$`, which made `latest.go` and `contest.py` look like test files
+# and would have quietly downgraded a real credential in either.
+_TEST_FILENAME = re.compile(
+    r"(?i:^test_)"                 # test_billing.py
+    r"|(?i:^conftest)"             # conftest.py
+    r"|(?i:^tests?\.[a-z]+$)"      # test.go
+    r"|[._-](?i:test)\."           # config_test.go, billing.test.ts
+    r"|[._-](?i:spec)\."           # user_spec.rb, billing.spec.js
+    r"|[a-z]Tests?\.[A-Za-z]+$"    # UserTest.java, BillingTests.cs
+)
+
+# Files that exist to be copied and filled in, never to hold a live value.
+_TEMPLATE_FILENAME = re.compile(
+    r"(?i)(\.example|\.sample|\.template|\.dist|\.default|\.tmpl)"
+)
 
 
 def _low_character_diversity(value: str) -> bool:
@@ -138,17 +198,13 @@ def _non_live_signals(value: str, identifier: str, rel_path: str) -> list[str]:
         signals.append("the value contains placeholder text")
 
     segments = {seg.lower() for seg in Path(rel_path).parts[:-1]}
-    filename = Path(rel_path).name.lower()
+    # Matched with its original case: Java and C# mark tests by capitalisation
+    # (`BillingTest.java`), which a lowercased name cannot express. The parts of
+    # the pattern that should ignore case say so themselves.
+    filename = Path(rel_path).name
     if segments & _NON_PRODUCTION_SEGMENTS:
         signals.append(f"the path is a non-production directory ({rel_path})")
-    elif (
-        filename.startswith("test_")
-        or filename.startswith("conftest")
-        or ".example" in filename
-        or ".sample" in filename
-        or ".template" in filename
-        or filename.endswith(("_test.py", ".example", ".sample", ".template", ".dist"))
-    ):
+    elif _TEST_FILENAME.search(filename) or _TEMPLATE_FILENAME.search(filename.lower()):
         signals.append(f"the file name marks it as a template or test ({filename})")
 
     if identifier and _PLACEHOLDER_IDENTIFIER.search(identifier):
@@ -209,6 +265,36 @@ def _looks_like_prose(value: str) -> bool:
     return _camel_coverage(value) >= _PROSE_COVERAGE
 
 
+# Values that are shaped like code, not like credentials.
+_CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]{3,}$")          # REVISION_SCRIPT_FILENAME
+_DOTTED_PATH = re.compile(r"^[\w.]+\.[A-Za-z]{2,}$")           # app.module.Class, file.json
+_URL_OR_PATH = re.compile(r"(^\w+://)|(^/)|(^\./)|(^[a-z]+/[a-z]+$)")  # URLs, paths, MIME types
+
+
+def is_plausible_secret_value(value: str) -> bool:
+    """
+    Whether a string next to a password-ish name could be a credential at all.
+
+    The generic `token = "..."` rule is by far the noisiest thing this scanner
+    does, because the keyword can be the tail of an unrelated identifier
+    (`REVISION_SCRIPT_TOKEN`) and the value can be anything. Measured against
+    every package installed in this project, that one rule produced 6,561 of
+    6,910 findings -- 95% of the output, essentially all of it wrong.
+
+    The fix judges the *value* rather than the name, because a name like
+    `STRIPE_SECRET_KEY` is exactly what a real credential is called and cannot
+    be used to discriminate. A credential is not a constant name, not a dotted
+    import path, not a URL, not a sentence, and is not made only of letters.
+    """
+    if len(value) < 12 or " " in value:
+        return False
+    if _CONSTANT_NAME.match(value) or _DOTTED_PATH.match(value) or _URL_OR_PATH.match(value):
+        return False
+    # Word-shaped strings and letters-only strings are the same two structural
+    # gates the entropy detector uses, and for the same reason.
+    return not _looks_like_prose(value)
+
+
 def _check_entropy(line: str) -> list[tuple[str, str]]:
     """Find high-entropy string literals that might be secrets."""
     findings = []
@@ -222,12 +308,50 @@ def _check_entropy(line: str) -> list[tuple[str, str]]:
     return findings
 
 
+# Evidence is stored, rendered in the UI and printed in the PDF, so it has to
+# stay a readable fragment. A minified bundle or a lockfile is one line that can
+# run to megabytes; without a cap, a single finding would carry all of it.
+_EVIDENCE_WINDOW = 300
+
+
 def _mask(line: str, secret: str) -> str:
     """Replace a secret value with a recognisable but useless prefix."""
+    stripped = line.strip()
     if not secret:
-        return line.strip()
+        return stripped[:_EVIDENCE_WINDOW]
+
     keep = secret[:4] if len(secret) > 8 else ""
-    return line.strip().replace(secret, f"{keep}****REDACTED****")
+    masked = stripped.replace(secret, f"{keep}****REDACTED****")
+    if len(masked) <= _EVIDENCE_WINDOW:
+        return masked
+
+    # Keep the redaction in view rather than the first 300 characters of a
+    # minified line, which would show nothing relevant.
+    marker = masked.find("****REDACTED****")
+    start = max(0, marker - _EVIDENCE_WINDOW // 2)
+    end = min(len(masked), start + _EVIDENCE_WINDOW)
+    return ("…" if start else "") + masked[start:end] + ("…" if end < len(masked) else "")
+
+
+# Files whose content is generated by a tool rather than written by a person.
+# They are full of base64 that is deliberately high-entropy -- npm integrity
+# hashes, Go module sums, source maps -- and none of it is a credential.
+#
+# They are still scanned, just not by the entropy detector: a lockfile can
+# legitimately contain a private registry URL with a token embedded in it, and
+# the named patterns catch that. Dropping these files entirely would trade one
+# false positive for a real miss.
+_GENERATED_FILENAMES = {
+    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+    "go.sum", "gemfile.lock", "cargo.lock", "composer.lock", "poetry.lock",
+    "uv.lock", "pdm.lock", "pipfile.lock", "packages.lock.json",
+}
+_GENERATED_SUFFIXES = (".min.js", ".min.css", ".map", ".lock", ".snap")
+
+
+def _is_generated(path: Path) -> bool:
+    name = path.name.lower()
+    return name in _GENERATED_FILENAMES or name.endswith(_GENERATED_SUFFIXES)
 
 
 class SecretsScanner(ScannerBase):
@@ -256,12 +380,15 @@ class SecretsScanner(ScannerBase):
             except (OSError, PermissionError):
                 continue
 
+            use_entropy = not _is_generated(path)
             for lineno, line in enumerate(lines, start=1):
-                findings.extend(self._scan_line(line, lineno, rel))
+                findings.extend(self._scan_line(line, lineno, rel, use_entropy=use_entropy))
 
         return findings
 
-    def _scan_line(self, line: str, lineno: int, rel: str) -> list[RawFinding]:
+    def _scan_line(
+        self, line: str, lineno: int, rel: str, *, use_entropy: bool = True
+    ) -> list[RawFinding]:
         out: list[RawFinding] = []
 
         for name, pattern, severity, specificity in _SECRET_PATTERNS:
@@ -273,6 +400,12 @@ class SecretsScanner(ScannerBase):
             # patterns capture the credential itself), else the whole match.
             value = match.group(match.lastindex) if match.lastindex else match.group(0)
             identifier = self._identifier_for(line, match.start())
+
+            # The keyword rule matches on a name, which real credentials and
+            # ordinary constants share. Everything else here matches a vendor's
+            # documented format, which nothing else looks like.
+            if specificity == SPECIFICITY_KEYWORD_ASSIGNMENT and not is_plausible_secret_value(value):
+                continue
 
             finding = self._build(
                 title=f"{name} detected",
@@ -299,7 +432,7 @@ class SecretsScanner(ScannerBase):
             if finding:
                 out.append(finding)
 
-        for label, value in _check_entropy(line):
+        for label, value in (_check_entropy(line) if use_entropy else []):
             identifier = self._identifier_for(line, line.find(value))
             finding = self._build(
                 title=label,

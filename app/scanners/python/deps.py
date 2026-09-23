@@ -24,14 +24,18 @@ so rather than nothing.
 """
 from __future__ import annotations
 
-import json
-import re
-from pathlib import Path
-
 import httpx
 
 from app.scanners.base import RawFinding, ScannerBase
 from app.scanners.cvss import base_score
+from app.scanners.ecosystems import (
+    ECOSYSTEM_LABELS,
+    LOCKFILES,
+    MANIFESTS,
+    Package,
+    parse_lockfile,
+    parse_manifest,
+)
 
 _OSV_API = "https://api.osv.dev/v1/query"
 
@@ -41,9 +45,7 @@ _GHSA_SEVERITY = {
     "MEDIUM": "medium", "LOW": "low",
 }
 
-_REQ_EXACT = re.compile(r"^([A-Za-z0-9_\-\.]+)\s*==\s*([^\s;,\[\]]+)")
-_REQ_ANY = re.compile(r"^([A-Za-z0-9_\-\.]+)\s*(\[[^\]]*\])?\s*([<>=!~].*)?$")
-
+# ── Severity ───────────────────────────────────────────────────────────────
 
 def _cvss_to_severity(score: float | None) -> str:
     if score is None:
@@ -95,116 +97,14 @@ def _severity_for(vuln: dict) -> tuple[str, float | None, str, str]:
     return "medium", None, "low", "the advisory carries no severity data; defaulted to medium"
 
 
-# ── Manifests and lockfiles ────────────────────────────────────────────────
-
-def _parse_requirements_txt(path: Path) -> tuple[dict[str, str], set[str]]:
-    """Return ({package: exact_version}, {packages named without an exact pin})."""
-    pinned: dict[str, str] = {}
-    loose: set[str] = set()
-    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if not line or line.startswith(("-r", "-c", "--", "-e", ".", "/")):
-            continue
-        exact = _REQ_EXACT.match(line)
-        if exact:
-            pinned[exact.group(1).lower()] = exact.group(2)
-            continue
-        any_match = _REQ_ANY.match(line)
-        if any_match:
-            loose.add(any_match.group(1).lower())
-    return pinned, loose
-
-
-def _parse_pyproject_toml(path: Path) -> tuple[dict[str, str], set[str]]:
-    try:
-        import tomllib
-    except ImportError:  # Python < 3.11
-        import tomli as tomllib  # type: ignore
-
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}, set()
-
-    specs: list[str] = list(data.get("project", {}).get("dependencies", []) or [])
-    for group in (data.get("project", {}).get("optional-dependencies", {}) or {}).values():
-        specs.extend(group or [])
-    # Poetry keeps its own table.
-    poetry = data.get("tool", {}).get("poetry", {})
-    for key in ("dependencies", "dev-dependencies"):
-        for name, spec in (poetry.get(key, {}) or {}).items():
-            if name.lower() == "python":
-                continue
-            version = spec if isinstance(spec, str) else (spec or {}).get("version", "")
-            specs.append(f"{name}{version}")
-
-    pinned: dict[str, str] = {}
-    loose: set[str] = set()
-    for spec in specs:
-        spec = str(spec).split(";", 1)[0].strip()
-        exact = _REQ_EXACT.match(spec)
-        if exact:
-            pinned[exact.group(1).lower()] = exact.group(2)
-            continue
-        any_match = _REQ_ANY.match(spec)
-        if any_match:
-            loose.add(any_match.group(1).lower())
-    return pinned, loose
-
-
-def _parse_lockfile(path: Path) -> dict[str, str]:
-    """
-    Resolved versions from a lockfile. These are authoritative: they are what
-    the project installs, which is the only thing worth asking OSV about.
-    """
-    name = path.name.lower()
-    try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return {}
-
-    if name == "pipfile.lock":
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            return {}
-        out: dict[str, str] = {}
-        for section in ("default", "develop"):
-            for pkg, meta in (data.get(section, {}) or {}).items():
-                version = str((meta or {}).get("version", "")).lstrip("=")
-                if version:
-                    out[pkg.lower()] = version
-        return out
-
-    if name in ("uv.lock", "poetry.lock", "pdm.lock"):
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib  # type: ignore
-        try:
-            data = tomllib.loads(text)
-        except Exception:
-            return {}
-        return {
-            str(p.get("name", "")).lower(): str(p.get("version", ""))
-            for p in (data.get("package", []) or [])
-            if p.get("name") and p.get("version")
-        }
-
-    return {}
-
-
-_LOCKFILES = ("uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock")
-
-
 # ── OSV ────────────────────────────────────────────────────────────────────
 
-def _query_osv(package: str, version: str) -> list[dict]:
-    """Synchronous OSV query for a single package version."""
+def _query_osv(package: str, version: str, ecosystem: str = "PyPI") -> list[dict]:
+    """Synchronous OSV query for a single package version in one ecosystem."""
     try:
         resp = httpx.post(
             _OSV_API,
-            json={"version": version, "package": {"name": package, "ecosystem": "PyPI"}},
+            json={"version": version, "package": {"name": package, "ecosystem": ecosystem}},
             timeout=10.0,
         )
         resp.raise_for_status()
@@ -226,47 +126,59 @@ def _fix_versions(vuln: dict) -> list[str]:
 class DepsScanner(ScannerBase):
     name = "deps"
 
-    def _collect(self) -> tuple[dict[str, str], set[str], str | None, str]:
-        """Resolve packages to scan. Lockfiles win; manifests fill the gaps."""
-        locked: dict[str, str] = {}
-        lock_source: str | None = None
-        manifests: list[str] = []
-        for lockname in _LOCKFILES:
-            for lock in self.repo_path.rglob(lockname):
-                if self._is_ignored(lock):
-                    continue
-                found = _parse_lockfile(lock)
-                if found:
-                    locked.update(found)
-                    lock_source = lock_source or self._relative(lock)
+    def _collect(self) -> tuple[list[Package], dict[str, set[str]], dict[str, str]]:
+        """
+        Resolve every dependency this repository installs, in any ecosystem.
 
-        pinned: dict[str, str] = {}
-        loose: set[str] = set()
-        for req in self.repo_path.rglob("requirements*.txt"):
-            if self._is_ignored(req):
+        Returns (packages, {ecosystem: unresolved names}, {ecosystem: source file}).
+        Lockfiles win over manifests: one records what is installed, the other
+        what is permitted, and only the first is what runs.
+        """
+        locked: dict[str, dict[str, str]] = {}
+        pinned: dict[str, dict[str, str]] = {}
+        loose: dict[str, set[str]] = {}
+        sources: dict[str, str] = {}
+
+        for path in self.repo_path.rglob("*"):
+            if not path.is_file() or self._is_ignored(path):
                 continue
-            exact, ranges = _parse_requirements_txt(req)
-            pinned.update(exact)
-            loose |= ranges
-            manifests.append(self._relative(req))
+            name = path.name.lower()
 
-        pyproject = self.repo_path / "pyproject.toml"
-        if pyproject.exists() and not self._is_ignored(pyproject):
-            exact, ranges = _parse_pyproject_toml(pyproject)
-            pinned.update(exact)
-            loose |= ranges
-            manifests.append(self._relative(pyproject))
+            if name in LOCKFILES:
+                ecosystem, found = parse_lockfile(path)
+                if found:
+                    locked.setdefault(ecosystem, {}).update(found)
+                    sources.setdefault(ecosystem, self._relative(path))
+                continue
 
-        resolved = {**pinned, **locked}          # a lockfile overrides a manifest
-        unresolved = {n for n in loose if n not in resolved}
-        return resolved, unresolved, lock_source, (manifests[0] if manifests else "pyproject.toml")
+            is_requirements = name.startswith("requirements") and name.endswith(".txt")
+            if name in MANIFESTS or is_requirements:
+                ecosystem, exact, ranges = parse_manifest(path)
+                if not ecosystem:
+                    continue
+                pinned.setdefault(ecosystem, {}).update(exact)
+                loose.setdefault(ecosystem, set()).update(ranges)
+                sources.setdefault(ecosystem, self._relative(path))
+
+        packages: list[Package] = []
+        unresolved: dict[str, set[str]] = {}
+        for ecosystem in set(locked) | set(pinned) | set(loose):
+            resolved = {**pinned.get(ecosystem, {}), **locked.get(ecosystem, {})}
+            packages.extend(
+                Package(ecosystem, n, v) for n, v in resolved.items() if v
+            )
+            still_loose = {n for n in loose.get(ecosystem, set()) if n not in resolved}
+            if still_loose:
+                unresolved[ecosystem] = still_loose
+
+        return packages, unresolved, sources
 
     def scan(self) -> list[RawFinding]:
         findings: list[RawFinding] = []
-        packages, unresolved, lock_source, manifest = self._collect()
+        packages, unresolved, sources = self._collect()
 
-        for pkg_name, version in packages.items():
-            for vuln in _query_osv(pkg_name, version):
+        for pkg in packages:
+            for vuln in _query_osv(pkg.name, pkg.version, pkg.ecosystem):
                 vuln_id = vuln.get("id", "UNKNOWN")
                 aliases = vuln.get("aliases", []) or []
                 cve_id = next((a for a in aliases if a.startswith("CVE-")), None)
@@ -276,49 +188,54 @@ class DepsScanner(ScannerBase):
                 details = vuln.get("details", "")
                 fixes = _fix_versions(vuln)
                 fix_hint = f"Upgrade to {fixes[0]}" if fixes else "Upgrade to the latest version"
+                source = sources.get(pkg.ecosystem, "dependencies")
 
                 findings.append(RawFinding(
                     scanner=self.name,
                     severity=severity,
                     category="dependencies",
-                    title=f"{pkg_name}=={version} — {vuln_id}",
+                    title=f"{pkg.name}@{pkg.version} — {vuln_id}",
                     description=(
-                        f"{summary}\n\n{details}\n\nSeverity basis: {basis}."
-                        + (f"\nResolved from {lock_source}." if lock_source else "")
+                        f"{summary}\n\n{details}\n\n"
+                        f"Ecosystem: {ECOSYSTEM_LABELS.get(pkg.ecosystem, pkg.ecosystem)} "
+                        f"({pkg.ecosystem}). Severity basis: {basis}.\n"
+                        f"Resolved from {source}."
                     ).strip(),
-                    file_path=lock_source or "requirements.txt",
-                    evidence=f"{pkg_name}=={version}",
+                    file_path=source,
+                    evidence=f"{pkg.name}@{pkg.version}",
                     remediation=f"{fix_hint}. See: https://osv.dev/vulnerability/{vuln_id}",
                     cve_id=cve_id,
                     cvss_score=cvss,
-                    extra={"confidence": confidence, "vuln_id": vuln_id},
+                    extra={"confidence": confidence, "vuln_id": vuln_id,
+                           "ecosystem": pkg.ecosystem},
                 ))
 
-        if unresolved:
-            shown = ", ".join(sorted(unresolved)[:12])
-            more = f" and {len(unresolved) - 12} more" if len(unresolved) > 12 else ""
+        for ecosystem, names in unresolved.items():
+            shown = ", ".join(sorted(names)[:12])
+            more = f" and {len(names) - 12} more" if len(names) > 12 else ""
+            label = ECOSYSTEM_LABELS.get(ecosystem, ecosystem)
             findings.append(RawFinding(
                 scanner=self.name,
                 severity="low",
                 category="dependencies",
-                title=f"{len(unresolved)} dependencies are not pinned to an exact version",
+                title=f"{len(names)} {label} dependencies are not pinned to an exact version",
                 description=(
-                    "These dependencies are declared as ranges with no lockfile resolving "
-                    "them, so the versions actually installed are unknown and cannot be "
-                    "checked against the vulnerability database:\n\n"
+                    f"These {label} dependencies are declared as ranges with no lockfile "
+                    "resolving them, so the versions actually installed are unknown and "
+                    "cannot be checked against the vulnerability database:\n\n"
                     f"{shown}{more}.\n\n"
                     "This is reported rather than passed over in silence: an empty "
                     "dependency report would otherwise read as a clean bill of health "
                     "for packages that were never looked at."
                 ),
-                file_path=manifest,
+                file_path=sources.get(ecosystem, "dependencies"),
                 evidence=shown,
                 remediation=(
-                    "Commit a lockfile (uv.lock, poetry.lock, pdm.lock or Pipfile.lock), "
-                    "or pin exact versions. A lockfile is preferred: it records what is "
-                    "installed rather than what is permitted."
+                    "Commit a lockfile, or pin exact versions. A lockfile is preferred: "
+                    "it records what is installed rather than what is permitted, and it "
+                    "covers transitive dependencies the manifest never names."
                 ),
-                extra={"confidence": "high"},
+                extra={"confidence": "high", "ecosystem": ecosystem},
             ))
 
         return findings

@@ -149,6 +149,11 @@ All endpoints are under `/api/v1`. Authenticate, link a repo, start a scan, read
 
 ## What gets scanned
 
+**Secrets and dependencies in any language OSV covers** — Python, JavaScript /
+TypeScript, Go, Ruby, Java, PHP, Rust and C#. **Static analysis is Python-only**,
+and a scan of a repository containing other languages says so in the report
+rather than quietly returning nothing for them.
+
 Scanners honour a `.vemirixignore` in the repository root (gitignore subset),
 plus a built-in exclusion list for vendored code, virtualenvs and build output.
 Credentials that carry two or more independent signals of not being live — a

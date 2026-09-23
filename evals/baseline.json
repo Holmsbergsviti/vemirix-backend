@@ -1,11 +1,11 @@
 {
   "summary": {
-    "true_positives": 10,
+    "true_positives": 15,
     "false_negatives": 0,
     "false_positives": 0,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 10,
+    "reported_total": 15,
     "precision": 1.0,
     "recall": 1.0,
     "f1": 1.0,
@@ -38,6 +38,26 @@
       "reported_total": 0,
       "expected_total": 0,
       "true_positives": 0,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "secrets_go",
+      "reported_total": 2,
+      "expected_total": 2,
+      "true_positives": 2,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "secrets_js",
+      "reported_total": 3,
+      "expected_total": 3,
+      "true_positives": 3,
       "false_negatives": [],
       "false_positives": [],
       "duplicates": [],

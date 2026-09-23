@@ -1,23 +1,25 @@
 """
 Dependency scanner tests.
 
-Fixtures here mirror the shape OSV actually returns, taken from a real
-response. The previous version of this file invented `{"score": "7.5"}`; OSV
-sends a CVSS vector string, so the fixture asserted the same wrong belief the
-code held and the bug it should have caught survived to production.
+Fixtures mirror the shapes the real files and the real API use. The previous
+version of this file invented `{"score": "7.5"}`; OSV sends a CVSS vector
+string, so the fixture asserted the same wrong belief the code held and the bug
+it should have caught survived to production.
 
 Covers:
-- requirements.txt / pyproject.toml / lockfile resolution
-- severity derived from a CVSS vector, from a GitHub label, and when absent
+- manifest and lockfile parsing for every supported ecosystem
+- lockfiles winning over manifests, and unresolved ranges being reported
+- severity from a CVSS vector, from a GitHub label, and when absent
 - OSV lookup wired into RawFinding output (the network call is mocked)
-- dependencies that cannot be resolved are reported, not passed over
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from app.scanners.ecosystems import normalize_version, parse_lockfile, parse_manifest
 from app.scanners.python import deps as deps_module
 from app.scanners.python.deps import DepsScanner, _cvss_to_severity, _severity_for
 
@@ -53,12 +55,10 @@ def test_a_critical_advisory_is_not_flattened_to_medium():
     vuln = {"severity": [{"type": "CVSS_V3",
                           "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}
     severity, score, _, _ = _severity_for(vuln)
-    assert severity == "critical"
-    assert score == 9.8
+    assert (severity, score) == ("critical", 9.8)
 
 
 def test_falls_back_to_the_advisory_label_when_cvss_is_unparseable():
-    """CVSS v4 advisories carry no v3 vector; GitHub's own label still applies."""
     vuln = {
         "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N"}],
         "affected": [{"database_specific": {"severity": "HIGH"}}],
@@ -74,48 +74,137 @@ def test_missing_severity_is_declared_rather_than_asserted():
     assert "defaulted" in basis
 
 
-# ── Resolution ────────────────────────────────────────────────────────────────
+# ── Ecosystems ────────────────────────────────────────────────────────────────
 
-def test_parse_requirements_separates_pins_from_ranges(tmp_path: Path):
-    req = tmp_path / "requirements.txt"
-    req.write_text(
-        "requests==2.19.0\n# a comment\n-r other.txt\njinja2==2.10\n"
-        "flask>=2.0\nurllib3~=1.26\nboto3\n"
-    )
-    pinned, loose = deps_module._parse_requirements_txt(req)
-    assert pinned == {"requests": "2.19.0", "jinja2": "2.10"}
-    assert loose == {"flask", "urllib3", "boto3"}
+LOCKFILE_CASES = [
+    ("package-lock.json", "npm", json.dumps({"lockfileVersion": 3, "packages": {
+        "": {"name": "app", "version": "1.0.0"},
+        "node_modules/express": {"version": "4.17.1"},
+        "node_modules/@babel/core": {"version": "7.23.0"}}}),
+     {"express": "4.17.1", "@babel/core": "7.23.0"}),
+    ("yarn.lock", "npm",
+     'express@^4.17.1:\n  version "4.17.1"\n  resolved "https://..."\n',
+     {"express": "4.17.1"}),
+    ("go.mod", "Go",
+     "module example.com/a\n\ngo 1.22\n\nrequire (\n\tgithub.com/gin-gonic/gin v1.9.1\n"
+     "\tgolang.org/x/crypto v0.17.0 // indirect\n)\n",
+     {"github.com/gin-gonic/gin": "1.9.1", "golang.org/x/crypto": "0.17.0"}),
+    ("Gemfile.lock", "RubyGems",
+     "GEM\n  remote: https://rubygems.org/\n  specs:\n    actionpack (7.0.4)\n"
+     "      rack (>= 2.2.0)\n    nokogiri (1.13.10)\n",
+     {"actionpack": "7.0.4", "nokogiri": "1.13.10"}),
+    ("Cargo.lock", "crates.io",
+     '[[package]]\nname = "serde"\nversion = "1.0.193"\n',
+     {"serde": "1.0.193"}),
+    ("composer.lock", "Packagist",
+     json.dumps({"packages": [{"name": "monolog/monolog", "version": "v2.9.1"}]}),
+     {"monolog/monolog": "2.9.1"}),
+    ("packages.lock.json", "NuGet",
+     json.dumps({"dependencies": {"net8.0": {"Newtonsoft.Json": {"resolved": "13.0.1"}}}}),
+     {"newtonsoft.json": "13.0.1"}),
+    ("poetry.lock", "PyPI",
+     '[[package]]\nname = "requests"\nversion = "2.19.0"\n',
+     {"requests": "2.19.0"}),
+    ("Pipfile.lock", "PyPI",
+     json.dumps({"default": {"requests": {"version": "==2.19.0"}}}),
+     {"requests": "2.19.0"}),
+]
+
+
+@pytest.mark.parametrize(("filename", "ecosystem", "content", "expected"), LOCKFILE_CASES)
+def test_lockfile_parsers(tmp_path: Path, filename, ecosystem, content, expected):
+    path = tmp_path / filename
+    path.write_text(content)
+    found_ecosystem, packages = parse_lockfile(path)
+    assert found_ecosystem == ecosystem
+    for name, version in expected.items():
+        assert packages.get(name) == version, f"{name} in {filename}"
+
+
+def test_go_versions_are_normalised_for_osv():
+    """
+    go.mod writes `v1.9.1`; OSV records Go ranges unprefixed. Querying with the
+    prefix matches nothing, which in a vulnerability scanner reads as "safe".
+    Checked against GHSA-h395-qcrw-5vmq, whose fixed version is "1.7.7".
+    """
+    assert normalize_version("Go", "v1.9.1") == "1.9.1"
+    assert normalize_version("Packagist", "v2.9.1") == "2.9.1"
+    assert normalize_version("npm", "4.17.1") == "4.17.1"
+    assert normalize_version("PyPI", "2.19.0") == "2.19.0"
+
+
+MANIFEST_CASES = [
+    ("requirements.txt", "PyPI", "requests==2.19.0\nflask>=2.0\nboto3\n",
+     {"requests": "2.19.0"}, {"flask", "boto3"}),
+    ("package.json", "npm",
+     json.dumps({"dependencies": {"express": "^4.17.1", "left-pad": "1.3.0"},
+                 "devDependencies": {"jest": "~29.0.0"}}),
+     {"left-pad": "1.3.0"}, {"express", "jest"}),
+    ("pom.xml", "Maven",
+     "<project><dependencies>"
+     "<dependency><groupId>org.springframework</groupId><artifactId>spring-core</artifactId>"
+     "<version>5.3.20</version></dependency>"
+     "<dependency><groupId>com.fasterxml</groupId><artifactId>jackson</artifactId>"
+     "<version>${jackson.version}</version></dependency>"
+     "</dependencies></project>",
+     {"org.springframework:spring-core": "5.3.20"}, {"com.fasterxml:jackson"}),
+]
+
+
+@pytest.mark.parametrize(("filename", "ecosystem", "content", "pinned", "loose"), MANIFEST_CASES)
+def test_manifest_parsers(tmp_path: Path, filename, ecosystem, content, pinned, loose):
+    path = tmp_path / filename
+    path.write_text(content)
+    found_ecosystem, found_pinned, found_loose = parse_manifest(path)
+    assert found_ecosystem == ecosystem
+    assert found_pinned == pinned
+    assert found_loose == loose
+
+
+# ── Resolution across ecosystems ──────────────────────────────────────────────
+
+def test_a_polyglot_repository_is_resolved_per_ecosystem(tmp_path: Path):
+    """A repo with Python, JavaScript and Go is all three, not one of them."""
+    (tmp_path / "requirements.txt").write_text("requests==2.19.0\n")
+    (tmp_path / "package-lock.json").write_text(json.dumps(
+        {"lockfileVersion": 3, "packages": {"node_modules/express": {"version": "4.17.1"}}}))
+    (tmp_path / "go.mod").write_text("module a\n\nrequire github.com/gin-gonic/gin v1.9.1\n")
+
+    packages, unresolved, sources = DepsScanner(tmp_path)._collect()
+
+    by_ecosystem = {(p.ecosystem, p.name): p.version for p in packages}
+    assert by_ecosystem[("PyPI", "requests")] == "2.19.0"
+    assert by_ecosystem[("npm", "express")] == "4.17.1"
+    assert by_ecosystem[("Go", "github.com/gin-gonic/gin")] == "1.9.1"
+    assert unresolved == {}
+    assert set(sources) == {"PyPI", "npm", "Go"}
 
 
 def test_lockfile_overrides_a_manifest_range(tmp_path: Path):
-    """A lockfile records what is installed; a manifest records what is allowed."""
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "x"\ndependencies = ["python-dotenv>=1.0.1"]\n'
-    )
-    (tmp_path / "uv.lock").write_text(
-        '[[package]]\nname = "python-dotenv"\nversion = "1.0.1"\n'
-    )
-    resolved, unresolved, source, _manifest = DepsScanner(tmp_path)._collect()
-    assert resolved == {"python-dotenv": "1.0.1"}
-    assert unresolved == set()
-    assert source == "uv.lock"
+    """A lockfile records what is installed; a manifest what is allowed."""
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"express": "^4.17.1"}}))
+    (tmp_path / "package-lock.json").write_text(json.dumps(
+        {"lockfileVersion": 3, "packages": {"node_modules/express": {"version": "4.17.1"}}}))
+
+    packages, unresolved, _ = DepsScanner(tmp_path)._collect()
+    assert [(p.ecosystem, p.name, p.version) for p in packages] == [("npm", "express", "4.17.1")]
+    assert unresolved == {}
 
 
-def test_unresolved_dependencies_are_reported_not_silently_skipped(tmp_path: Path, monkeypatch):
+def test_unresolved_dependencies_are_reported_per_ecosystem(tmp_path: Path, monkeypatch):
     """
     An empty dependency report reads as a clean bill of health. It must not be
-    what a project gets for declaring ranges without a lockfile -- which is how
-    most modern Python projects are laid out.
+    what a project gets for declaring ranges without a lockfile.
     """
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"express": "^4.17.1"}}))
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "x"\ndependencies = ["python-dotenv>=1.0.1", "httpx>=0.27"]\n'
-    )
-    monkeypatch.setattr(deps_module, "_query_osv", lambda p, v: [])
+        '[project]\nname = "x"\ndependencies = ["httpx>=0.27"]\n')
+    monkeypatch.setattr(deps_module, "_query_osv", lambda p, v, e="PyPI": [])
+
     findings = DepsScanner(tmp_path).scan()
-    assert len(findings) == 1
-    assert "not pinned" in findings[0].title
-    assert "python-dotenv" in findings[0].evidence
-    assert findings[0].severity == "low"
+    titles = " | ".join(f.title for f in findings)
+    assert "JavaScript" in titles and "Python" in titles
+    assert all(f.severity == "low" for f in findings)
 
 
 # ── End to end ────────────────────────────────────────────────────────────────
@@ -123,8 +212,8 @@ def test_unresolved_dependencies_are_reported_not_silently_skipped(tmp_path: Pat
 def test_scanner_reports_a_vulnerable_package(tmp_path: Path, monkeypatch):
     (tmp_path / "requirements.txt").write_text("python-dotenv==1.0.1\n")
 
-    def fake_query(package: str, version: str):
-        assert (package, version) == ("python-dotenv", "1.0.1")
+    def fake_query(package: str, version: str, ecosystem: str = "PyPI"):
+        assert (package, version, ecosystem) == ("python-dotenv", "1.0.1", "PyPI")
         return [DOTENV_VULN]
 
     monkeypatch.setattr(deps_module, "_query_osv", fake_query)
@@ -140,16 +229,22 @@ def test_scanner_reports_a_vulnerable_package(tmp_path: Path, monkeypatch):
     assert "python-dotenv" in f.title
 
 
+def test_an_npm_package_is_queried_against_the_npm_ecosystem(tmp_path: Path, monkeypatch):
+    """Querying npm packages against PyPI would quietly find nothing, forever."""
+    (tmp_path / "package-lock.json").write_text(json.dumps(
+        {"lockfileVersion": 3, "packages": {"node_modules/lodash": {"version": "4.17.20"}}}))
+    seen: list[tuple[str, str, str]] = []
+
+    def fake_query(package: str, version: str, ecosystem: str = "PyPI"):
+        seen.append((package, version, ecosystem))
+        return []
+
+    monkeypatch.setattr(deps_module, "_query_osv", fake_query)
+    DepsScanner(tmp_path).scan()
+    assert seen == [("lodash", "4.17.20", "npm")]
+
+
 def test_scanner_clean_when_nothing_is_vulnerable(tmp_path: Path, monkeypatch):
     (tmp_path / "requirements.txt").write_text("requests==2.31.0\n")
-    monkeypatch.setattr(deps_module, "_query_osv", lambda p, v: [])
+    monkeypatch.setattr(deps_module, "_query_osv", lambda p, v, e="PyPI": [])
     assert DepsScanner(tmp_path).scan() == []
-
-
-@pytest.mark.parametrize("lockname,content,expected", [
-    ("poetry.lock", '[[package]]\nname = "requests"\nversion = "2.19.0"\n', {"requests": "2.19.0"}),
-    ("Pipfile.lock", '{"default": {"requests": {"version": "==2.19.0"}}}', {"requests": "2.19.0"}),
-])
-def test_lockfile_formats(tmp_path: Path, lockname, content, expected):
-    (tmp_path / lockname).write_text(content)
-    assert deps_module._parse_lockfile(tmp_path / lockname) == expected

@@ -1,0 +1,22 @@
+{
+  "case": "secrets_js",
+  "description": "JavaScript and TypeScript. The scanner is language-agnostic by design -- an AWS key looks the same in every language -- so this case checks that the file-extension list and the test-file conventions actually reach JS/TS, not that the patterns changed.",
+  "expected": [
+    {"id": "js-stripe-live", "file": "app/config.js", "line": 2, "category": "secrets", "severity": "critical",
+     "note": "Stripe live-mode secret key in an ES module export."},
+    {"id": "js-github-pat", "file": "app/config.js", "line": 3, "category": "secrets", "severity": "critical",
+     "note": "GitHub personal access token."},
+    {"id": "ts-aws-key", "file": "app/aws.ts", "line": 2, "category": "secrets", "severity": "critical",
+     "note": "AWS access key id in a TypeScript annotated declaration."}
+  ],
+  "traps": [
+    {"id": "js-test-fixture-stripe", "file": "__tests__/billing.test.js",
+     "note": "sk_test_, in a __tests__ directory, in a *.test.js file, named FAKE_STRIPE_KEY. Four signals."},
+    {"id": "js-test-fixture-token", "file": "__tests__/billing.test.js",
+     "note": "Zero-filled placeholder token in a test fixture."},
+    {"id": "js-env-example", "file": ".env.example",
+     "note": "Placeholder in a committed example file, reading your_key_here."},
+    {"id": "js-process-env", "file": "app/config.js",
+     "note": "process.env is the correct usage. Flagging it would punish the fix."}
+  ]
+}
