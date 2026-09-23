@@ -61,6 +61,32 @@ You will get an acknowledgement, and a fix or mitigation timeline.
 - CORS origins are configured explicitly via `CORS_ORIGINS`.
 - API docs (`/docs`, `/redoc`) are disabled when `APP_ENV=production`.
 
+## Outbound requests to customer-supplied hosts
+
+`app/services/web/safe_http.py` is the only place the product fetches a URL a
+customer typed, which makes it the only server-side request forgery surface.
+It denies by default:
+
+- http and https only; ports 80 and 443 only; no credentials in the URL.
+- Every resolved address must be publicly routable. Loopback, private,
+  link-local (where cloud metadata lives), CGNAT, multicast and reserved ranges
+  are refused for IPv4 and IPv6, including the IPv4-mapped-IPv6 form.
+- A host resolving to both public and private addresses is refused outright.
+- Redirects are followed manually and re-validated at every hop, because a
+  public URL that 302s to `169.254.169.254` is the standard way past a check
+  that only looks at what the user typed.
+- The connection is pinned to the validated address, with Host and TLS SNI set
+  to the original name, so DNS rebinding cannot swap the target between the
+  check and the connection.
+- Bounded: 8s timeout, 4 redirects, 512KB read.
+- Requests identify themselves as `Vemirix-Scanner` with a contact URL. A
+  scanner disguised as a browser is indistinguishable from an attacker.
+
+**Residual risk, stated:** pinning closes the rebinding window for the
+connection we make, but a host can still serve us different content than it
+serves anyone else. A scan reports what we saw, which is inherent to scanning
+from outside.
+
 ## Known limitations (tracked for post-v1)
 
 - ~~**GitHub OAuth tokens are stored plaintext at rest.**~~ Fixed 21.09.2026.

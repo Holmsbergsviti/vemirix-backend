@@ -523,3 +523,64 @@ Two other shapes exist and clients should handle all three:
   changes, and the compiler will point at the screens that need updating.
 - **Interactive OpenAPI** — served at `/docs` when `APP_ENV=development`,
   disabled in production by design.
+
+---
+
+## Domains
+
+Network scanning is gated on proof that the workspace controls the host. Code
+scanning needs none of this — GitHub does the authorising — but a hostname is
+authorised by nobody, because anyone can type any hostname. Probing a host you
+do not own is a criminal offence in most jurisdictions regardless of intent,
+and *"the customer asked us to"* is not a defence if the customer was lying.
+
+### `GET /workspaces/{workspace_id}/domains`
+Every domain this workspace has started or completed verification for.
+
+### `POST /workspaces/{workspace_id}/domains`
+Body: `{"hostname": "example.com"}`. URLs, ports, trailing dots and mixed case
+are all accepted and normalised to a bare hostname. IP addresses, `localhost`
+and `.local` / `.internal` names are rejected — there is nothing to publish a
+proof under.
+
+**Idempotent.** Asking twice returns the same challenge, because the customer
+may already have published the first token.
+
+**Response `201`:**
+```json
+{
+  "id": "uuid",
+  "hostname": "example.com",
+  "verified": false,
+  "method": null,
+  "verified_at": null,
+  "last_checked_at": null,
+  "last_error": null,
+  "expires_in_days": 30,
+  "instructions": {
+    "dns_record_name": "_vemirix-challenge.example.com",
+    "dns_record_type": "TXT",
+    "dns_record_value": "vemirix-verification=<token>",
+    "http_url": "https://example.com/.well-known/vemirix-challenge.txt",
+    "http_file_contents": "vemirix-verification=<token>"
+  }
+}
+```
+
+The token is returned to the workspace that asked for it and to nobody else:
+anyone who can read it can publish it, and publishing it is the entire proof.
+
+### `POST /workspaces/{workspace_id}/domains/{domain_id}/verify`
+Checks the challenge now. Safe to call repeatedly while DNS propagates. DNS is
+tried first — control of the zone is the stronger claim — then the HTTP file.
+
+The HTTP check requires the response body to **equal** the token, not contain
+it. A single-page app answers `200` with its index for every path, and a
+"contains" check would verify every SPA on the internet.
+
+**Response `200`:** the same shape, with `verified`, `method` and `verified_at`
+set, or `last_error` explaining what failed.
+
+> **Verification expires after 30 days** and is re-checked automatically before
+> any scan that needs it. Domains change hands; a pass from two months ago is
+> evidence about two months ago.
