@@ -46,5 +46,6 @@ from app.models import (  # noqa: F401, E402
     repo,
     scan_job,
     user,
+    verified_domain,
     workspace,
 )

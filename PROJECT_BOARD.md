@@ -145,6 +145,43 @@ All v1 deliverables are **complete**. Grouped by area:
 
 ## 8) Change Log
 
+- **Domain ownership verification, and an SSRF-safe fetcher** (23.09.2026).
+  The gate that has to exist before Vemirix sends a single packet to a host a
+  customer named. Code scanning is authorised by GitHub; a hostname is
+  authorised by nobody.
+
+  **`app/services/web/safe_http.py`** is now the only place the product fetches
+  a customer-supplied URL, and it denies by default: http/https only, ports 80
+  and 443 only, no credentials in the URL, every resolved address checked for
+  public routability (v4 and v6, including the IPv4-mapped form), a host
+  resolving to both public and private addresses refused outright, redirects
+  followed by hand and re-validated at each hop, and **the connection pinned to
+  the validated address** with Host and SNI set to the original name so DNS
+  rebinding cannot swap the target after the check. 36 tests, each one an
+  attack that has been used against a scanner before — `169.254.169.254`,
+  `::ffff:127.0.0.1`, a 302 into the metadata endpoint, split-horizon DNS.
+
+  **`verified_domains`** (migration `0004`) records proof of control. Two
+  methods, the same ones Let's Encrypt and Search Console use: a TXT record at
+  `_vemirix-challenge.<host>`, or the token served at
+  `/.well-known/vemirix-challenge.txt`. DNS is tried first because control of
+  the zone is the stronger claim.
+
+  Details that matter: the HTTP check requires the body to **equal** the token
+  rather than contain it, because a single-page app answers 200 with its index
+  for every path and a "contains" check would verify every SPA on the internet.
+  Challenges are idempotent, so asking twice does not rotate a token the
+  customer may already have published. Verification **expires after 30 days**
+  and is re-checked before any scan that needs it — domains change hands, and a
+  pass from two months ago is evidence about two months ago.
+
+  It fails closed, and the tests that matter are the ones proving it: unknown
+  host refused, issued-but-unpassed challenge refused, stale pass re-checked and
+  refused, and one workspace's verification useless to another.
+
+  235 tests green. Passive checks — headers, TLS, cookie flags, exposed
+  `/.git` and `/.env` — build on this next.
+
 - **Secrets and dependencies now work in any language** (22.09.2026). Static
   analysis stays Python-only, and a scan now says so instead of returning
   nothing for the rest.

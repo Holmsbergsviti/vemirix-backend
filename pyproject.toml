@@ -32,6 +32,10 @@ dependencies = [
 
     # HTTP client
     "httpx>=0.27.0",
+    # Imported directly by app/services/web/ownership.py for the TXT-record
+    # challenge. Present transitively in some environments; declared here so
+    # the production image does not depend on that accident.
+    "dnspython>=2.6.0",
 
     # Job queue
     "redis>=5.0.4",
