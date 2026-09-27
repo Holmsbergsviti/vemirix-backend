@@ -41,6 +41,12 @@ class Repo(Base, TimestampMixin):
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     clone_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
+    # Where this repository is actually running. Setting it requires the
+    # hostname to be verified for this workspace (see app/services/web/
+    # ownership.py), and it is re-verified before every scan -- so a stale
+    # value cannot quietly authorise traffic to a host someone else now owns.
+    deployed_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
     last_scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 

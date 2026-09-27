@@ -230,3 +230,28 @@ async def get_domain(
     if not record:
         raise NotFoundError("Domain not found.")
     return record
+
+
+async def set_deployed_url(
+    db: AsyncSession, repo, url: str | None, user_id: str
+):
+    """
+    Point a repository at the site it runs on.
+
+    Refuses unless the hostname is verified for that repository's workspace.
+    Doing the check here rather than at scan time means a customer finds out
+    they need to verify when they configure it, not when a scan silently skips
+    half its work.
+    """
+    if not url:
+        repo.deployed_url = None
+        await db.commit()
+        return repo
+
+    host = _normalise(url)
+    await require_verified(db, repo.workspace_id, host)
+    repo.deployed_url = f"https://{host}"
+    await db.commit()
+    await db.refresh(repo)
+    logger.info("Deployment URL set", repo=repo.full_name, hostname=host)
+    return repo

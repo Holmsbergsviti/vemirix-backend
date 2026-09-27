@@ -58,6 +58,61 @@ async def _clone_repo(clone_url: str, target_dir: Path, commit_hash: str | None 
     return stdout.decode().strip()
 
 
+async def _scan_deployment(db, repo: Repo) -> list:
+    """
+    Passively inspect the site this repository is running on.
+
+    Returns findings, or an explanatory one when the check could not be made.
+    Silence would be wrong either way: a user who configured a deployment URL
+    and sees no web findings should be able to tell "nothing wrong" from
+    "never looked".
+    """
+    if not repo.deployed_url:
+        return []
+
+    from app.scanners.base import RawFinding
+    from app.scanners.web.passive import run_passive_scan
+    from app.services.web import safe_http
+    from app.services.web.ownership import DomainNotVerifiedError, require_verified
+
+    hostname = repo.deployed_url.replace("https://", "").replace("http://", "").split("/")[0]
+
+    try:
+        await require_verified(db, repo.workspace_id, hostname)
+    except DomainNotVerifiedError as exc:
+        logger.warning("Deployment scan skipped", hostname=hostname, reason=str(exc))
+        return [RawFinding(
+            scanner="web", severity="info", category="other",
+            title=f"The deployment at {hostname} was not checked",
+            description=(
+                f"This repository is configured as deployed at {hostname}, but Vemirix "
+                f"did not send it any traffic: {exc}\n\n"
+                "Ownership verification expires, and is required before every scan. "
+                "Nothing about the running site was examined."
+            ),
+            remediation=f"Re-verify {hostname} under the workspace's domains, then rescan.",
+            extra={"confidence": "high"},
+        )]
+
+    import httpx
+
+    async with httpx.AsyncClient(
+        timeout=safe_http.DEFAULT_TIMEOUT, follow_redirects=False
+    ) as client:
+        async def fetch(url: str):
+            return await safe_http.fetch(url, client=client)
+
+        result = await run_passive_scan(hostname, fetch)
+
+    logger.info(
+        "Deployment scanned", hostname=hostname,
+        findings=len(result.findings), requests=result.requests_made,
+    )
+    for note in result.notes:
+        logger.info("Deployment scan note", hostname=hostname, note=note)
+    return result.findings
+
+
 async def run_scan(ctx: dict, scan_job_id: str) -> None:
     """Main scan pipeline. Executed by the ARQ worker."""
     async with AsyncSessionLocal() as db:
@@ -121,6 +176,11 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                     logger.info("Scanner complete", scanner=scanner_cls.name, count=len(raw_findings))
                 except Exception as e:
                     logger.warning("Scanner failed", scanner=scanner_cls.name, error=str(e))
+
+            # The running deployment, if this repository has one and the
+            # hostname is still verified. Re-checked here rather than trusted
+            # from when it was configured: domains change hands.
+            raw_findings.extend(await _scan_deployment(db, repo))
 
             # Normalize
             canonical: list[CanonicalFinding] = normalize(raw_findings)

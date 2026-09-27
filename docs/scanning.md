@@ -210,6 +210,67 @@ Every dependency finding says which of these it rests on. A severity derived
 from a CVSS vector and one defaulted because nothing was published should not
 look alike in a report.
 
+## The running deployment
+
+A repository can be pointed at the site it runs on, and a scan then covers
+both. The two halves answer the same question from opposite ends: the code says
+the cookie is set with `SameSite`, the deployment says it is not.
+
+```
+PUT /workspaces/{id}/repos/{repo_id}/deployment  {"deployed_url": "app.example.com"}
+```
+
+**Refused unless the hostname is verified for that workspace**, and re-verified
+before every scan. A stale configuration cannot quietly authorise traffic to a
+host that now belongs to somebody else. When verification has lapsed the scan
+reports an `info` finding saying the deployment was not examined — a user who
+configured a URL and sees no web findings has to be able to tell *nothing
+wrong* from *never looked*.
+
+### Passive means passive
+
+Every request is one a browser makes anyway: a GET, no payload, no injected
+parameter, no attempt to make the application misbehave. Findings come from
+reading responses. Active probing — injection payloads, auth bypass, fuzzing —
+is a different product with different legal weight, and mixing them means the
+cautious half inherits the risk of the other.
+
+Budget: 16 requests, 8s timeout each, identifying as `Vemirix-Scanner` with a
+contact URL. A scanner disguised as a browser is indistinguishable from an
+attacker.
+
+### What is checked
+
+| | |
+|---|---|
+| Headers | CSP (absent, or `unsafe-inline`/`unsafe-eval`), HSTS (absent or short), `nosniff`, clickjacking protection via either `X-Frame-Options` *or* CSP `frame-ancestors`, `Referrer-Policy`, `*` CORS combined with credentials, version banners |
+| Cookies | `Secure`, `HttpOnly`, `SameSite` — rated higher when the name suggests a session |
+| Transport | Obsolete TLS, plain HTTP served without redirecting |
+| Exposed paths | `/.env`, `/.git/config`, `/.git/HEAD`, `/.aws/credentials`, `/phpinfo.php`, `/server-status`, `/actuator/env`, `/.DS_Store` |
+
+### The problem that makes or breaks path probing
+
+**Asking for `/.env` and getting a 200 does not mean `/.env` exists.** A
+single-page app answers 200 with its index for every path, and a scanner that
+does not know this reports a dozen critical exposures on every React site it
+sees.
+
+So before probing, Vemirix asks for a path that cannot exist. If that returns
+200, probing is abandoned for that host and the scan says so — an honest
+*cannot tell* rather than a page of invented findings. Where probing does go
+ahead, a response still has to **look like the file it claims to be**:
+`/.git/HEAD` must contain a ref, `/.env` must look like key-value pairs.
+
+`/.git/config` and `/.git/HEAD` are collapsed into one finding. They are the
+same problem said twice.
+
+### The body of an exposed file is never stored
+
+A finding for an exposed `/.env` exists precisely because the file holds
+credentials. Putting its contents in the evidence would copy the exposure into
+our database, our PDF and our UI. The finding records that the file is
+reachable and that its content matched; the body is withheld.
+
 ## Static analysis checks we disable
 
 Vemirix wraps [Bandit](https://bandit.readthedocs.io). These checks are skipped,
