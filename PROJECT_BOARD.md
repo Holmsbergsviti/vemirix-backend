@@ -145,6 +145,46 @@ All v1 deliverables are **complete**. Grouped by area:
 
 ## 8) Change Log
 
+- **Passive inspection of the running deployment** (27.09.2026). A repository
+  can be pointed at the site it runs on, and one scan now covers both. The two
+  halves answer the same question from opposite ends: the code says the cookie
+  is set with SameSite, the deployment says it is not.
+
+  **The design decision worth knowing:** web findings are `RawFinding`s like
+  any other, so they flow through normalization, the risk score, the PDF and
+  the UI without any of those learning that a network was involved. One scan,
+  one score, one report. `Repo.deployed_url` (migration `0005`) and about
+  ninety lines in the worker were the whole integration.
+
+  **Gated, and re-gated.** Setting the URL requires the hostname to be verified
+  for that workspace; it is verified *again* before every scan. When
+  verification has lapsed the scan emits an `info` finding saying the
+  deployment was not examined, because a user who configured a URL and sees no
+  web findings must be able to tell *nothing wrong* from *never looked*.
+
+  **Passive means passive.** Every request is one a browser makes anyway. No
+  payloads, no injected parameters, nothing that could make the application
+  misbehave. 16 requests, identifying as `Vemirix-Scanner` with a contact URL.
+
+  **The check that makes it credible.** A 200 for `/.env` does not mean `/.env`
+  exists — a single-page app answers 200 with its index for every path, and a
+  scanner that does not know this reports a dozen critical exposures on every
+  React site it meets. Vemirix asks for a path that cannot exist first; if that
+  answers 200, probing is abandoned and the scan says so. Where it does
+  proceed, the response has to *look like the file it claims to be*. This is
+  the same discipline as the credential work: do not report what you cannot
+  distinguish.
+
+  And the body of an exposed `/.env` is never stored. The finding exists
+  because the file holds credentials; putting them in the evidence would copy
+  the exposure into our own database and PDF.
+
+  Also: the `RepoOut` constructor had been written out three times, which is
+  how `deployed_url` would have appeared on one endpoint and gone missing from
+  the others. One builder now.
+
+  261 tests green.
+
 - **Domain ownership verification, and an SSRF-safe fetcher** (23.09.2026).
   The gate that has to exist before Vemirix sends a single packet to a host a
   customer named. Code scanning is authorised by GitHub; a hostname is

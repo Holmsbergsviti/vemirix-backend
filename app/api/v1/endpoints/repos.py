@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app.api.deps import CurrentUser, DBDep
 from app.services.repo_service import attach_repo, detach_repo, get_repo, list_repos
 from app.services.scan_service import list_scan_jobs
+from app.services.web.ownership import set_deployed_url
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/repos", tags=["repos"])
 
@@ -27,6 +28,9 @@ class RepoOut(BaseModel):
     is_private: bool
     default_branch: str
     description: str | None
+    # The site this repository runs on, if one is configured. Only settable
+    # once the hostname is verified for the workspace.
+    deployed_url: str | None = None
 
 
 class AttachRepoRequest(BaseModel):
@@ -55,15 +59,48 @@ class ScanJobOut(BaseModel):
     created_at: str
 
 
+def _repo_out(r) -> RepoOut:
+    """
+    One builder. This construction was written out three times, which is how a
+    new field ends up present on one endpoint and missing from the others.
+    """
+    return RepoOut(
+        id=r.id, workspace_id=r.workspace_id, github_repo_id=r.github_repo_id,
+        full_name=r.full_name, owner=r.owner, name=r.name,
+        is_private=r.is_private, default_branch=r.default_branch,
+        description=r.description, deployed_url=r.deployed_url,
+    )
+
+
+class SetDeploymentRequest(BaseModel):
+    """`null` clears the deployment; a hostname or URL sets it."""
+
+    deployed_url: str | None
+
+
+@router.put("/{repo_id}/deployment", response_model=RepoOut)
+async def set_repo_deployment(
+    workspace_id: str, repo_id: str, body: SetDeploymentRequest,
+    current_user: CurrentUser, db: DBDep,
+):
+    """
+    Point this repository at the site it runs on, so a scan covers both.
+
+    Refused unless the hostname is already verified for this workspace. The
+    check happens here as well as at scan time so the requirement surfaces
+    while someone is configuring it, rather than as a scan that quietly skips
+    half its work.
+    """
+    repo = await get_repo(db, workspace_id, repo_id, current_user.id)
+    repo = await set_deployed_url(db, repo, body.deployed_url, current_user.id)
+    return _repo_out(repo)
+
+
 @router.get("", response_model=list[RepoOut])
 async def list_workspace_repos(workspace_id: str, current_user: CurrentUser, db: DBDep):
     repos = await list_repos(db, workspace_id, current_user.id)
     return [
-        RepoOut(
-            id=r.id, workspace_id=r.workspace_id, github_repo_id=r.github_repo_id,
-            full_name=r.full_name, owner=r.owner, name=r.name,
-            is_private=r.is_private, default_branch=r.default_branch, description=r.description,
-        )
+        _repo_out(r)
         for r in repos
     ]
 
@@ -73,21 +110,13 @@ async def attach_workspace_repo(
     workspace_id: str, body: AttachRepoRequest, current_user: CurrentUser, db: DBDep
 ):
     repo = await attach_repo(db, workspace_id, current_user.id, body.model_dump())
-    return RepoOut(
-        id=repo.id, workspace_id=repo.workspace_id, github_repo_id=repo.github_repo_id,
-        full_name=repo.full_name, owner=repo.owner, name=repo.name,
-        is_private=repo.is_private, default_branch=repo.default_branch, description=repo.description,
-    )
+    return _repo_out(repo)
 
 
 @router.get("/{repo_id}", response_model=RepoOut)
 async def get_workspace_repo(workspace_id: str, repo_id: str, current_user: CurrentUser, db: DBDep):
     repo = await get_repo(db, workspace_id, repo_id, current_user.id)
-    return RepoOut(
-        id=repo.id, workspace_id=repo.workspace_id, github_repo_id=repo.github_repo_id,
-        full_name=repo.full_name, owner=repo.owner, name=repo.name,
-        is_private=repo.is_private, default_branch=repo.default_branch, description=repo.description,
-    )
+    return _repo_out(repo)
 
 
 @router.delete("/{repo_id}", status_code=204)

@@ -194,3 +194,98 @@ async def _true(*args, **kwargs) -> bool:
 
 async def _false(*args, **kwargs) -> bool:
     return False
+
+
+# ── The gate, where it is actually load-bearing ───────────────────────────────
+
+@pytest.mark.asyncio
+async def test_a_deployment_cannot_be_set_for_an_unverified_host(
+    db_session, test_workspace, test_user
+):
+    """
+    The requirement surfaces while someone configures it, not as a scan that
+    quietly skips half its work.
+    """
+    from app.db.base import new_uuid
+    from app.models.repo import Repo
+    from app.services.web.ownership import set_deployed_url
+
+    repo = Repo(
+        id=new_uuid(), workspace_id=test_workspace.id, github_repo_id=1,
+        full_name="acme/api", owner="acme", name="api",
+        is_private=False, default_branch="main",
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    with pytest.raises(DomainNotVerifiedError):
+        await set_deployed_url(db_session, repo, "https://acme.example.com", test_user.id)
+    assert repo.deployed_url is None
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_can_be_set_once_the_host_is_verified(
+    db_session, test_workspace, test_user, monkeypatch
+):
+    from app.db.base import new_uuid
+    from app.models.repo import Repo
+    from app.services.web.ownership import set_deployed_url
+
+    repo = Repo(
+        id=new_uuid(), workspace_id=test_workspace.id, github_repo_id=2,
+        full_name="acme/web", owner="acme", name="web",
+        is_private=False, default_branch="main",
+    )
+    db_session.add(repo)
+    record = await get_or_create_challenge(
+        db_session, test_workspace.id, "acme.example.com", test_user.id)
+    monkeypatch.setattr(ownership, "_check_dns", _true)
+    await verify(db_session, record)
+
+    await set_deployed_url(db_session, repo, "https://acme.example.com/app", test_user.id)
+    assert repo.deployed_url == "https://acme.example.com"
+
+
+@pytest.mark.asyncio
+async def test_the_worker_reports_rather_than_silently_skipping_an_unverified_deployment(
+    db_session, test_workspace, test_user, monkeypatch
+):
+    """
+    A user who configured a deployment URL and sees no web findings must be
+    able to tell "nothing wrong" from "never looked".
+    """
+    from app.db.base import new_uuid
+    from app.models.repo import Repo
+    from app.workers.tasks import _scan_deployment
+
+    repo = Repo(
+        id=new_uuid(), workspace_id=test_workspace.id, github_repo_id=3,
+        full_name="acme/stale", owner="acme", name="stale",
+        is_private=False, default_branch="main",
+        deployed_url="https://gone.example.com",
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    findings = await _scan_deployment(db_session, repo)
+
+    assert len(findings) == 1
+    assert findings[0].severity == "info"
+    assert "was not checked" in findings[0].title
+    assert "gone.example.com" in findings[0].description
+
+
+@pytest.mark.asyncio
+async def test_a_repository_with_no_deployment_adds_nothing(db_session, test_workspace):
+    from app.db.base import new_uuid
+    from app.models.repo import Repo
+    from app.workers.tasks import _scan_deployment
+
+    repo = Repo(
+        id=new_uuid(), workspace_id=test_workspace.id, github_repo_id=4,
+        full_name="acme/lib", owner="acme", name="lib",
+        is_private=False, default_branch="main",
+    )
+    db_session.add(repo)
+    await db_session.commit()
+    assert await _scan_deployment(db_session, repo) == []
