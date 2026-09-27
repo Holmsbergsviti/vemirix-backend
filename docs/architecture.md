@@ -209,6 +209,30 @@ Environment variables override defaults. See `.env.example` for the full list.
 
 **Required services:** PostgreSQL 16, Redis 7.
 
+### Dependency resolution is not reproducible
+
+The image installs with `pip install -e "."` straight from `pyproject.toml`,
+and `pyproject.toml` specifies lower bounds only. There is no lockfile, so two
+builds of the same commit, made on different days, can install different
+versions. The two Railway services build independently, so they also drift
+apart from each other.
+
+This has caused one production incident so far. SQLAlchemy 2.1 moved `greenlet`
+from an unconditional dependency to the `[asyncio]` extra. The API image had
+been built while 2.0 was current and kept running; the next worker build
+resolved 2.1, installed no `greenlet`, and crash-looped on
+`from sqlalchemy.ext.asyncio import ...` in `app/db/session.py`. No commit
+touched the worker. The failure arrived on its own, and it landed on the
+service with no healthcheck, so nothing rolled it back -- scans queued and
+never ran.
+
+Upper bounds have been added where a version is known to matter, but they are
+patches over the symptom. The fix is a lockfile built against `python:3.12-slim`
+(the image base), installed before the editable install, so that a given commit
+produces a byte-identical dependency set on every build. Until that exists,
+treat any deploy as capable of changing dependencies underneath the code, and
+redeploy the API and the worker together so the two services stay on one set.
+
 ---
 
 ## Key Design Decisions

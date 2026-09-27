@@ -14,7 +14,20 @@ dependencies = [
     "python-multipart>=0.0.9",
 
     # Database
-    "sqlalchemy>=2.0.30",
+    # [asyncio] is what pulls in greenlet. SQLAlchemy 2.0 installed greenlet
+    # unconditionally, so the bare "sqlalchemy" spec worked by accident for as
+    # long as 2.0 was the newest release. 2.1 moved it behind this extra, and
+    # because nothing here pins versions, the next worker image to be built
+    # picked up 2.1 and came up without greenlet -- app/db/session.py imports
+    # sqlalchemy.ext.asyncio, so the worker crash-looped on startup while the
+    # API, still running an image built before 2.1, kept serving.
+    #
+    # The upper bound is where the evidence stops: the suite passes on 2.0.54
+    # and on 2.1.1, and has never been run against 2.2. It is a bound, not a
+    # prediction. Note that it does not fix the underlying problem, which is
+    # that this image resolves a fresh dependency set on every build -- see
+    # the unpinned-dependency note in docs/architecture.md.
+    "sqlalchemy[asyncio]>=2.0.30,<2.2",
     "alembic>=1.13.1",
     "asyncpg>=0.29.0",
 
