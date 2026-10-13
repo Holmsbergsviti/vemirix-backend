@@ -1,0 +1,26 @@
+{
+  "case": "sast_java",
+  "description": "A Spring/Servlet controller in Java: concatenated JDBC SQL, Runtime.exec of a built string, Java deserialization of the request body, SSRF, path traversal, reflected XSS, an open redirect, plus ECB-by-default AES, java.util.Random for a token, an all-trusting hostname verifier and a default XML parser. Traps are the safe forms. Written alongside the rules: a regression guard, not an accuracy measure.",
+  "expected": [
+    {"id": "java-sql-concat", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 35, "category": "sast", "severity": "high", "note": "Request parameter concatenated into a JDBC query."},
+    {"id": "java-path-traversal", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 47, "category": "sast", "severity": "high", "note": "Paths.get with a customer-supplied name: ../ or an absolute path escapes UPLOAD_DIR."},
+    {"id": "java-runtime-exec", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 59, "category": "sast", "severity": "high", "note": "Form value spliced into an sh -c command."},
+    {"id": "java-deserialization", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 69, "category": "sast", "severity": "critical", "note": "readObject on the raw request body: gadget-chain RCE."},
+    {"id": "java-ssrf", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 75, "category": "sast", "severity": "high", "note": "Opens any customer-supplied URL from inside the network."},
+    {"id": "java-open-redirect", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 80, "category": "sast", "severity": "medium", "note": "Redirect target from the query string."},
+    {"id": "java-reflected-xss", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 85, "category": "sast", "severity": "high", "note": "Parameter written unescaped into HTML."},
+    {"id": "java-aes-ecb", "file": "src/main/java/com/acme/docs/Crypto.java", "line": 12, "category": "sast", "severity": "medium", "note": "Bare \"AES\" is AES/ECB/PKCS5Padding."},
+    {"id": "java-weak-random-token", "file": "src/main/java/com/acme/docs/Crypto.java", "line": 20, "category": "sast", "severity": "medium", "note": "Reset token from java.util.Random."},
+    {"id": "java-hostname-verifier", "file": "src/main/java/com/acme/docs/Crypto.java", "line": 35, "category": "configuration", "severity": "high", "note": "Process-wide hostname verification switched off."},
+    {"id": "java-xxe-default", "file": "src/main/java/com/acme/docs/Crypto.java", "line": 39, "category": "sast", "severity": "medium", "note": "Default DocumentBuilderFactory resolves external entities."}
+  ],
+  "traps": [
+    {"id": "java-prepared-statement", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 40, "note": "Constant table name and a ? placeholder."},
+    {"id": "java-sanitised-name", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 53, "note": "Name reduced to getFileName() before it is resolved."},
+    {"id": "java-processbuilder-argv", "file": "src/main/java/com/acme/docs/DocumentController.java", "line": 64, "note": "Fixed argv, no shell."},
+    {"id": "java-gcm", "file": "src/main/java/com/acme/docs/Crypto.java", "line": 16, "note": "Authenticated mode."},
+    {"id": "java-random-not-secret", "file": "src/main/java/com/acme/docs/Crypto.java", "line": 31, "note": "Random for a non-secret seed."},
+    {"id": "java-hardened-xml", "file": "src/main/java/com/acme/docs/SafeXml.java", "note": "DocumentBuilderFactory with disallow-doctype-decl set."},
+    {"id": "java-test-file", "file": "src/test/java/com/acme/docs/DocumentControllerTest.java", "note": "Runtime.exec in test code under src/test."}
+  ]
+}

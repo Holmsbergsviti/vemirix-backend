@@ -1,0 +1,311 @@
+"""
+What a line of code is built from: request input, string interpolation, or
+neither.
+
+Pattern rules alone cannot tell `fetch(url)` from `fetch(req.query.url)`, and
+that difference is the finding. This module answers two questions per line,
+using only the file the line is in:
+
+- **tainted** -- does the line use a value that came from the request? Either
+  a request source appears on the line, or a variable that was assigned from
+  one (directly or through other variables) earlier in the file.
+- **dynamic** -- does the line splice a non-constant expression into a string,
+  by concatenation, interpolation or a format call?
+
+It is deliberately per-file and flow-insensitive. A variable named `id` that is
+tainted in one handler is treated as tainted in the next one too. That errs
+toward reporting, and the eval corpus's trap cases are what keep it honest.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+
+# Request input, per language. Kept to the forms frameworks actually expose:
+# Express/Koa/Lambda, net/http/Gin/Echo/mux, Servlet/Spring, Rails/Rack,
+# PHP superglobals/Laravel, ASP.NET.
+_SOURCES: dict[str, re.Pattern[str]] = {
+    "javascript": re.compile(
+        r"\breq(?:uest)?\.(?:body|query|params|headers|cookies|files?)\b"
+        r"|\bctx\.(?:request\.body|query|params)\b"
+        r"|\bevent\.(?:body|queryStringParameters|pathParameters)\b"
+        r"|\b(?:window\.)?location\.(?:search|hash)\b"
+        r"|\bdocument\.(?:URL|referrer|cookie)\b"
+        r"|\bsearchParams\.get\("
+    ),
+    "go": re.compile(
+        r"\br\.(?:URL\.Query\(\)|URL\.Path|FormValue\(|PostFormValue\(|Form\b|PostForm\b|Body\b|Header\.Get\()"
+        r"|\b(?:c|ctx)\.(?:Query|DefaultQuery|Param|PostForm|DefaultPostForm|FormValue|QueryParam|GetHeader|Params)\("
+        r"|\bmux\.Vars\("
+    ),
+    "java": re.compile(
+        r"\b(?:request|req)\.(?:getParameter\w*|getHeader|getQueryString|getInputStream|getReader|getCookies|getPathInfo)\("
+        r"|@(?:RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue)\b"
+    ),
+    "ruby": re.compile(
+        r"\bparams\b(?:\[|\.(?:require|fetch|permit|dig|\[))"
+        r"|\brequest\.(?:body|params|query_string|headers|raw_post)\b"
+        r"|\bcookies\["
+    ),
+    "php": re.compile(
+        r"\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b"
+        r"|\$request->(?:input|get|query|post|all|file|header)\("
+        r"|\bphp://input\b"
+    ),
+    "csharp": re.compile(
+        r"\bRequest\.(?:Query|Form|Headers|Cookies|Body|QueryString|Params)\b"
+        r"|\[From(?:Query|Body|Route|Form|Header)\b"
+    ),
+}
+
+# `name = expression`, per language. Group "lhs" is what gets assigned,
+# group "rhs" what it is assigned from.
+_ASSIGNMENT: dict[str, re.Pattern[str]] = {
+    "javascript": re.compile(
+        r"(?<![\w$.])(?:(?:const|let|var)\s+)?(?P<lhs>\{[^}]*\}|\[[^\]]*\]|[A-Za-z_$][\w$]*)"
+        r"\s*(?::\s*[^=]+?)?=(?![=>])\s*(?P<rhs>.+)"
+    ),
+    "go": re.compile(
+        r"(?<![\w.])(?:var\s+)?(?P<lhs>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)(?:\s+[\w.\[\]*]+)?\s*:?=(?!=)\s*(?P<rhs>.+)"
+    ),
+    "java": re.compile(r"(?<![\w.])(?P<lhs>[A-Za-z_]\w*)\s*\+?=(?!=)\s*(?P<rhs>.+)"),
+    "csharp": re.compile(r"(?<![\w.])(?P<lhs>[A-Za-z_]\w*)\s*\+?=(?![=>])\s*(?P<rhs>.+)"),
+    "ruby": re.compile(r"(?<![\w.])(?P<lhs>@{0,2}[A-Za-z_]\w*)\s*\+?=(?![=~>])\s*(?P<rhs>.+)"),
+    "php": re.compile(r"(?P<lhs>\$[A-Za-z_]\w*)\s*\.?=(?![=>])\s*(?P<rhs>.+)"),
+}
+
+# Framework-bound parameters: the method signature itself says the value is
+# request input, with no assignment to follow.
+_BOUND_PARAMETER: dict[str, re.Pattern[str]] = {
+    "java": re.compile(
+        r"@(?:RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue)(?:\([^)]*\))?"
+        r"\s+(?:final\s+)?[\w.<>\[\], ?]+?\s+(\w+)\s*[,)]"
+    ),
+    "csharp": re.compile(r"\[From(?:Query|Body|Route|Form|Header)[^\]]*\]\s*[\w.<>\[\]?]+\s+(\w+)\s*[,)]"),
+}
+
+# Spliced expressions, per language. Each pattern captures the expression
+# being inserted into a string; a format call with a `%s`-style verb has no
+# capturable argument and is treated as dynamic outright.
+_CONCAT_AFTER = r"""["'`]\s*\+\s*(?P<expr>[A-Za-z_$][\w$.]*(?:\([^)]*\))?)"""
+_CONCAT_BEFORE = r"""(?P<expr>[A-Za-z_$][\w$.]*(?:\[[^\]]*\])?)\s*\+\s*["'`]"""
+_INTERPOLATION: dict[str, list[re.Pattern[str]]] = {
+    "javascript": [re.compile(r"\$\{\s*(?P<expr>[^}]+)\}"), re.compile(_CONCAT_AFTER), re.compile(_CONCAT_BEFORE)],
+    "go": [re.compile(_CONCAT_AFTER), re.compile(_CONCAT_BEFORE)],
+    "java": [re.compile(_CONCAT_AFTER), re.compile(_CONCAT_BEFORE)],
+    "csharp": [
+        re.compile(r"\$@?\"[^\"]*\{(?P<expr>[^}:]+)"),
+        re.compile(_CONCAT_AFTER), re.compile(_CONCAT_BEFORE),
+    ],
+    "ruby": [re.compile(r"#\{(?P<expr>[^}]+)\}"), re.compile(_CONCAT_AFTER), re.compile(_CONCAT_BEFORE)],
+    "php": [
+        re.compile(r"""["']\s*\.\s*(?P<expr>\$[\w\->\[\]'"]+)"""),
+        re.compile(r"""(?P<expr>\$[\w\->\[\]'"]+?)\s*\.\s*["']"""),
+    ],
+}
+_FORMAT_CALL: dict[str, re.Pattern[str]] = {
+    "go": re.compile(r"\bfmt\.Sprintf\(\s*\"[^\"]*%[svq]"),
+    "java": re.compile(r"\bString\.format\(\s*\"[^\"]*%s|\"[^\"]*%s[^\"]*\"\.formatted\("),
+    "csharp": re.compile(r"\b[Ss]tring\.Format\(\s*\"[^\"]*\{0"),
+    "ruby": re.compile(r"\"[^\"]*%s[^\"]*\"\s*%|\bformat\(\s*\"[^\"]*%s"),
+    "php": re.compile(r"\bv?sprintf\(\s*['\"][^'\"]*%s"),
+    "javascript": re.compile(r"\butil\.format\(\s*['\"][^'\"]*%s"),
+}
+
+# Assignments that take a request value in and return something else -- a
+# query result, a response, a count. `rows = await db.query(sql, [id])` is not
+# request input, and treating it as such would make every handler that echoes
+# a database row look like reflected XSS.
+_NO_PROPAGATION = re.compile(
+    r"\b(?:await|yield)\b"
+    r"|\.(?:query|queryRow|QueryRow|Query|QueryContext|execute|executeQuery|exec|Exec|ExecContext"
+    r"|find\w*|fetch\w*|save|insert\w*|count\w*|send|json|where|first|all)\s*\((?!\s*\))"
+    # Lookups: `user = users.GetUserById(userId)` is a record, not the id.
+    r"|\.(?:[Gg]et[A-Z]\w*By\w*|[Ff]ind[A-Z]\w*|[Ll]oad[A-Z]?\w*|[Ll]ookup\w*|[Ss]ingle\w*|[Ff]irst\w*)\s*\("
+)
+
+# An expression made only of a constant name or a number is not dynamic in
+# any way that matters: `"SELECT * FROM " + TABLE` is a fixed query.
+_CONSTANT_EXPR = re.compile(r"^(?:(?:this|self|static|Self)\s*(?:\.|::|->))?[A-Z][A-Z0-9_]*$|^\d+$")
+
+_LINE_COMMENT: dict[str, tuple[str, ...]] = {
+    "javascript": ("//", "/*", "*"),
+    "go": ("//", "/*", "*"),
+    "java": ("//", "/*", "*", "@SuppressWarnings"),
+    "csharp": ("//", "/*", "*", "///"),
+    "ruby": ("#",),
+    "php": ("//", "/*", "*", "#"),
+}
+
+
+def is_comment(line: str, language: str) -> bool:
+    stripped = line.lstrip()
+    if language == "ruby" and stripped.startswith("#{"):
+        return False
+    return stripped.startswith(_LINE_COMMENT.get(language, ("//",)))
+
+
+# Calls that reduce request input to something harmless for the sinks here:
+# a bare file name, a number, an escaped string. A variable assigned from one
+# of these is clean, which is what lets `name = filepath.Base(r.FormValue("f"))`
+# pass where `name = r.FormValue("f")` does not.
+_SANITIZER = re.compile(
+    r"\b(?:path\.basename|basename|filepath\.Base|path\.Base|File\.basename|Path\.GetFileName"
+    r"|FilenameUtils\.getName|getFileName|parseInt|parseFloat|Number|Integer\.parseInt|Long\.parseLong"
+    r"|strconv\.Atoi|strconv\.Parse\w+|int\.Parse|long\.Parse|Guid\.Parse|UUID\.fromString|uuid\.Parse"
+    r"|intval|floatval|encodeURIComponent|htmlspecialchars|htmlentities|escapeHtml|html\.EscapeString"
+    r"|url\.QueryEscape|CGI\.escapeHTML|ERB::Util\.h|Integer|Float)\s*\("
+    r"|\(int\)|\.to_i\b|\.to_f\b"
+)
+
+
+def _names(lhs: str, language: str) -> list[str]:
+    """Variable names bound by an assignment target, including destructuring."""
+    lhs = lhs.strip()
+    if lhs[:1] in "{[":
+        names = []
+        for part in lhs.strip("{}[] ").split(","):
+            part = part.split("=", 1)[0]          # `{ id = 1 }` default
+            part = part.split(":", 1)[-1]         # `{ id: userId }` alias
+            part = part.strip().lstrip(".")       # `...rest`
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", part):
+                names.append(part)
+        return names
+    if language == "go":
+        # `resp, err := http.Get(u)`: only the first result carries the value.
+        # Tainting `err` would make every error check in the file look tainted.
+        lhs = lhs.split(",", 1)[0].strip()
+    if not lhs or lhs == "_":
+        return []
+    # A capitalised name is a type, a constant or a property in every language
+    # here except PHP: `Path = item.Path` in an initializer must not make every
+    # later `Path.Combine(...)` look tainted.
+    if language != "php" and lhs.lstrip("@")[:1].isupper():
+        return []
+    return [lhs]
+
+
+def _compile(names: set[str], language: str) -> re.Pattern[str] | None:
+    if not names:
+        return None
+    alternatives = "|".join(sorted((re.escape(n) for n in names), key=len, reverse=True))
+    if language == "php":
+        return re.compile(rf"(?:{alternatives})\b")
+    # Not a property (`user.id`), not a key (`{ id: 1 }`), not inside quotes.
+    return re.compile(rf"(?<![\w$.@:'\"])(?:{alternatives})\b(?!\s*:(?!:))")
+
+
+class FileContext:
+    """
+    Taint and interpolation facts for one source file.
+
+    Taint is tracked top to bottom: each line sees the variables tainted by the
+    lines above it, and an assignment from a clean value clears a name again.
+    That is what keeps `name` in one handler from leaking into the next handler
+    that happens to reuse the name for something sanitised.
+    """
+
+    def __init__(self, language: str, lines: list[str]) -> None:
+        self.language = language
+        self._source = _SOURCES[language]
+        self._interp = _INTERPOLATION[language]
+        self._format = _FORMAT_CALL.get(language)
+        # Per line: the pattern for names tainted *before* that line runs.
+        self._before: list[re.Pattern[str] | None] = []
+        self._collect(lines)
+
+    def _collect(self, lines: list[str]) -> None:
+        assign = _ASSIGNMENT[self.language]
+        bound = _BOUND_PARAMETER.get(self.language)
+        names: set[str] = set()
+        pattern: re.Pattern[str] | None = None
+
+        for line in lines:
+            self._before.append(pattern)
+            if is_comment(line, self.language):
+                continue
+            changed = False
+            if bound:
+                for name in bound.findall(line):
+                    if name not in names:
+                        names.add(name)
+                        changed = True
+            for m in assign.finditer(line):
+                rhs = m.group("rhs")
+                tainted = (
+                    bool(self._source.search(rhs) or (pattern and pattern.search(rhs)))
+                    and not _NO_PROPAGATION.search(rhs)
+                    and not _SANITIZER.search(rhs)
+                )
+                for name in _names(m.group("lhs"), self.language):
+                    if tainted and name not in names:
+                        names.add(name)
+                        changed = True
+                    elif not tainted and name in names:
+                        names.discard(name)
+                        changed = True
+            if changed:
+                pattern = _compile(names, self.language)
+
+    def tainted(self, text: str, lineno: int) -> bool:
+        """`text` (a line, or one argument on it) uses request input."""
+        if self._source.search(text):
+            return True
+        pattern = self._before[lineno - 1] if 0 < lineno <= len(self._before) else None
+        return bool(pattern and pattern.search(self._without_targets(text)))
+
+    def _without_targets(self, text: str) -> str:
+        """
+        Drop assignment targets. `out, err := exec.Command("git", ...)` reuses a
+        name that held request input earlier; being overwritten is not a use.
+        """
+        spans = [m.span("lhs") for m in _ASSIGNMENT[self.language].finditer(text)]
+        for start, end in reversed(spans):
+            text = text[:start] + " " + text[end:]
+        return text
+
+    def dynamic(self, line: str, values_only: bool = False) -> bool:
+        """
+        The line splices a non-constant expression into a string.
+
+        With `values_only`, splices in SQL identifier position -- a table name
+        after FROM, a backticked column, a `table.column` qualifier -- do not
+        count. `"SELECT ID FROM $wpdb->posts WHERE ..."` names a table from the
+        application's own config; the injection that matters is in values.
+        """
+        if self._format and self._format.search(line):
+            return True
+        for start, end, expr in self._splices(line):
+            if _CONSTANT_EXPR.match(expr):
+                continue
+            if values_only and _identifier_position(line, start, end):
+                continue
+            return True
+        return False
+
+    def _splices(self, line: str) -> Iterator[tuple[int, int, str]]:
+        """(start, end, expression) for each value spliced into a string."""
+        for pattern in self._interp:
+            for m in pattern.finditer(line):
+                yield m.start("expr"), m.end("expr"), m.group("expr").strip()
+        if self.language == "php":
+            # PHP interpolates variables inside double-quoted strings only, so
+            # the literal has to be found first; a regex from any `"` to the
+            # next `$` also matches `"...", $param` -- the bound value.
+            for lit in _PHP_DOUBLE_QUOTED.finditer(line):
+                for m in _PHP_INTERPOLATED.finditer(lit.group(1)):
+                    offset = lit.start(1)
+                    yield offset + m.start(1), offset + m.end(1), m.group(1)
+
+
+_PHP_DOUBLE_QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_PHP_INTERPOLATED = re.compile(r"(\$[A-Za-z_]\w*(?:->\w+|\[[^\]]*\])*)")
+
+_BEFORE_IDENTIFIER = re.compile(
+    r"""(?i)(?:\b(?:FROM|JOIN|INTO|UPDATE|TABLE|EXISTS)\s*\(?\s*[`"\[]?|`)\s*(?:["'`]\s*[+.]\s*)?[{$]*$"""
+)
+_AFTER_IDENTIFIER = re.compile(r"""^\}?[`"\]]?\.[A-Za-z_*]|^\}?`""")
+
+
+def _identifier_position(line: str, start: int, end: int) -> bool:
+    return bool(_BEFORE_IDENTIFIER.search(line[:start]) or _AFTER_IDENTIFIER.match(line[end:]))

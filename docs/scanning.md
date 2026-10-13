@@ -55,13 +55,14 @@ live — see below.
 | | Secrets | Dependencies | Static analysis |
 |---|---|---|---|
 | Python | yes | PyPI | yes (Bandit) |
-| JavaScript / TypeScript | yes | npm | no |
-| Go | yes | Go modules | no |
-| Ruby | yes | RubyGems | no |
-| Java / Kotlin | yes | Maven | no |
-| PHP | yes | Packagist | no |
+| JavaScript / TypeScript | yes | npm | yes (Vemirix rules) |
+| Go | yes | Go modules | yes (Vemirix rules) |
+| Ruby (incl. ERB) | yes | RubyGems | yes (Vemirix rules) |
+| Java | yes | Maven | yes (Vemirix rules) |
+| Kotlin | yes | Maven | no |
+| PHP | yes | Packagist | yes (Vemirix rules) |
+| C# / .NET (incl. Razor) | yes | NuGet | yes (Vemirix rules) |
 | Rust | yes | crates.io | no |
-| C# / .NET | yes | NuGet | no |
 | Everything else | yes | no | no |
 
 Secret detection is language-agnostic and always was — an AWS key looks the
@@ -72,9 +73,9 @@ Dependency scanning covers whatever OSV covers; what each ecosystem needs is a
 parser for its lockfile. Resolution order is lockfile, then exact pins, then
 *reported as unresolved* — see **Dependencies** below.
 
-**Static analysis is Python-only, and a scan says so.** A repository with five
-or more source files in a language Bandit cannot read gets one `info` finding
-naming those languages. An absence of findings for a language otherwise reads
+**Static analysis says what it did not read.** A repository with five or more
+source files in a language no analyser here reads (Rust, Kotlin, Swift, C/C++,
+Scala, Elixir, Dart) gets one `info` finding naming those languages. An absence of findings for a language otherwise reads
 as an absence of problems, when it means the code was never analysed.
 
 ## Generated files
@@ -270,6 +271,51 @@ A finding for an exposed `/.env` exists precisely because the file holds
 credentials. Putting its contents in the evidence would copy the exposure into
 our database, our PDF and our UI. The finding records that the file is
 reachable and that its content matched; the body is withheld.
+
+## Static analysis outside Python
+
+JavaScript/TypeScript, Go, Java, Ruby, PHP and C# go through Vemirix's own rules
+(`app/scanners/polyglot/`). No toolchain, no network, nothing to install: the
+rules are regular expressions over source lines plus a small amount of per-file
+data flow. Each rule is a *sink* and a condition on what reaches it:
+
+| Condition | Meaning | Examples |
+|---|---|---|
+| always | The call is wrong whatever reaches it. | TLS verification off, `BinaryFormatter`, JWT `none`, `permit!` |
+| spliced | Wrong when a non-constant value is spliced into the string. A value passed as a bound parameter is the fix, so it does not count. | SQL text |
+| dynamic | As spliced, but request input anywhere on the line counts too. | shell commands, `eval` |
+| tainted | Fine with the service's own values, wrong with the customer's. | SSRF, path traversal, XSS, open redirect, deserialization, `include` |
+
+**Request input** means the framework's own accessors — `req.query`,
+`r.URL.Query()`, `@RequestParam`, `params[...]`, `$_GET`, `[FromQuery]` and
+their relatives — and any variable assigned from one, followed top to bottom
+through the file. Three things stop it:
+
+- a sanitiser on the way in (`basename`, `filepath.Base`, `Path.GetFileName`,
+  `parseInt`, `(int)`, `htmlspecialchars`, ...);
+- reassignment from a clean value, so a name reused in the next handler starts
+  clean;
+- a call that takes the input and returns something else — a query result, a
+  fetched record — so echoing a database row is not reported as reflected XSS.
+
+**SQL in identifier position is not reported.** `"SELECT ID FROM $wpdb->posts
+WHERE ID = %d"` splices a table name from the application's config; the
+injection that matters is in values. SQL with request input reaching it is
+`high`; SQL spliced from the service's own variables is `medium`.
+
+**One flow, one finding.** `target = join(dir, name)` followed by
+`send(target)` is one path traversal, reported on its first line.
+
+What it cannot do, stated so nobody mistakes silence for safety: it does not
+follow values across files or through function calls, it does not know that a
+helper validates its argument, and ASP.NET MVC actions that bind parameters
+without a `[From...]` attribute are not treated as request input.
+
+**Measured noise on real code** (13.10.2026, rules as merged): OWASP Juice Shop
+20 findings, its deliberate SQL injection, SSRF and path traversal among them;
+Mastodon 4; Jellyfin 5; spring-petclinic 0; gin-gonic/examples 0. WordPress core
+134, of which 101 are `medium` SQL built from WordPress's own fragments
+(`$where`, `$orderby`) — the same pattern Bandit's B608 reports in Python.
 
 ## Static analysis checks we disable
 

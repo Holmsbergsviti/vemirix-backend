@@ -1,16 +1,34 @@
 {
   "summary": {
-    "true_positives": 21,
+    "true_positives": 80,
     "false_negatives": 7,
     "false_positives": 5,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 26,
-    "precision": 0.8077,
-    "recall": 0.75,
-    "f1": 0.7778,
-    "reports_per_issue": 1.24,
+    "reported_total": 85,
+    "precision": 0.9412,
+    "recall": 0.9195,
+    "f1": 0.9302,
+    "reports_per_issue": 1.06,
     "severity_mismatches": [
+      {
+        "label_id": "cs-binaryformatter",
+        "expected": "critical",
+        "reported": "high",
+        "delta": -1
+      },
+      {
+        "label_id": "go-jwt-unverified",
+        "expected": "critical",
+        "reported": "high",
+        "delta": -1
+      },
+      {
+        "label_id": "rb-permit-bang",
+        "expected": "high",
+        "reported": "medium",
+        "delta": -1
+      },
       {
         "label_id": "yaml-load-untrusted",
         "expected": "high",
@@ -37,10 +55,70 @@
       "unlabelled": []
     },
     {
+      "case": "sast_csharp",
+      "reported_total": 9,
+      "expected_total": 9,
+      "true_positives": 9,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_go",
+      "reported_total": 7,
+      "expected_total": 7,
+      "true_positives": 7,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_java",
+      "reported_total": 11,
+      "expected_total": 11,
+      "true_positives": 11,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_js",
+      "reported_total": 10,
+      "expected_total": 10,
+      "true_positives": 10,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_php",
+      "reported_total": 11,
+      "expected_total": 11,
+      "true_positives": 11,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
       "case": "sast_real",
       "reported_total": 6,
       "expected_total": 6,
       "true_positives": 6,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_ruby",
+      "reported_total": 11,
+      "expected_total": 11,
+      "true_positives": 11,
       "false_negatives": [],
       "false_positives": [],
       "duplicates": [],

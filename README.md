@@ -30,7 +30,7 @@ sort real risks from noise. Vemirix focuses on the opposite:
 |---|---|
 | **Secrets scanning** | Regex + Shannon-entropy detection of API keys, tokens, and credentials. Evidence is always masked before storage or AI. |
 | **Dependency scanning** | Parses `requirements*.txt` / `pyproject.toml` and queries the [OSV](https://osv.dev) database for known CVEs, with upgrade hints. |
-| **Static analysis (SAST)** | [Bandit](https://bandit.readthedocs.io) integration mapped to canonical findings; tests/vendored code excluded to cut noise. |
+| **Static analysis (SAST)** | [Bandit](https://bandit.readthedocs.io) for Python, plus built-in taint-aware rules for JavaScript/TypeScript, Go, Java, Ruby, PHP and C#; tests/vendored code excluded to cut noise. |
 | **Risk scoring** | Deterministic 0–100 score with severity weights, confidence scaling, and diminishing returns. Works with zero AI calls. |
 | **AI reasoning (optional)** | Executive summary, per-finding explanations, and an ordered fix plan via OpenAI or Anthropic. Degrades gracefully when no key is set. |
 | **Reports** | Jinja2 + WeasyPrint PDF, stored locally or on S3 / Cloudflare R2 with presigned download URLs. |
@@ -150,9 +150,12 @@ All endpoints are under `/api/v1`. Authenticate, link a repo, start a scan, read
 ## What gets scanned
 
 **Secrets and dependencies in any language OSV covers** — Python, JavaScript /
-TypeScript, Go, Ruby, Java, PHP, Rust and C#. **Static analysis is Python-only**,
-and a scan of a repository containing other languages says so in the report
-rather than quietly returning nothing for them.
+TypeScript, Go, Ruby, Java, PHP, Rust and C#. **Static analysis** covers Python
+(Bandit) and JavaScript / TypeScript, Go, Java, Ruby, PHP and C# (Vemirix's own
+rules: SQL and command injection, SSRF, path traversal, XSS, open redirects,
+unsafe deserialization, disabled TLS verification, weak crypto). A scan of a
+repository containing other languages — Rust, Kotlin, Swift, C/C++ — says so in
+the report rather than quietly returning nothing for them.
 
 Scanners honour a `.vemirixignore` in the repository root (gitignore subset),
 plus a built-in exclusion list for vendored code, virtualenvs and build output.

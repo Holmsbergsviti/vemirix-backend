@@ -1,0 +1,21 @@
+{
+  "case": "sast_go",
+  "description": "A net/http service in Go: string-built SQL, sh -c with a form value, ServeFile over a joined path, SSRF, an open redirect, InsecureSkipVerify and a JWT read with ParseUnverified. Traps are the same calls written safely, plus reused variable names that held request input in an earlier handler. Written alongside the rules: a regression guard, not an accuracy measure.",
+  "expected": [
+    {"id": "go-sql-sprintf", "file": "internal/handlers/docs.go", "line": 26, "category": "sast", "severity": "high", "note": "Query parameter formatted into SQL with %s."},
+    {"id": "go-path-traversal", "file": "internal/handlers/docs.go", "line": 57, "category": "sast", "severity": "high", "note": "filepath.Join cleans ../ but still climbs out of uploadDir. ServeFile then serves anything readable."},
+    {"id": "go-sh-c", "file": "internal/handlers/docs.go", "line": 67, "category": "sast", "severity": "high", "note": "Form value concatenated into an sh -c command line."},
+    {"id": "go-ssrf", "file": "internal/handlers/docs.go", "line": 82, "category": "sast", "severity": "high", "note": "Proxies any customer-supplied URL, including the metadata endpoint."},
+    {"id": "go-open-redirect", "file": "internal/handlers/docs.go", "line": 101, "category": "sast", "severity": "medium", "note": "Redirect target straight from the query string."},
+    {"id": "go-tls-off", "file": "internal/handlers/docs.go", "line": 21, "category": "configuration", "severity": "high", "note": "Billing client accepts any certificate."},
+    {"id": "go-jwt-unverified", "file": "internal/handlers/auth.go", "line": 13, "category": "sast", "severity": "critical", "note": "Identity taken from an unverified token: anyone can mint one. The scanner cannot see that the claims are trusted, so it says high."}
+  ],
+  "traps": [
+    {"id": "go-parameterised-query", "file": "internal/handlers/docs.go", "line": 36, "note": "Bound parameter."},
+    {"id": "go-sprintf-int", "file": "internal/handlers/docs.go", "line": 49, "note": "%d of an int parsed with strconv.Atoi: cannot carry SQL."},
+    {"id": "go-sanitised-name", "file": "internal/handlers/docs.go", "line": 62, "note": "name reduced to filepath.Base first; same variable name as the vulnerable handler above."},
+    {"id": "go-fixed-command", "file": "internal/handlers/docs.go", "line": 76, "note": "Fixed argv, no shell. Reuses `out`, which held request-derived output in the handler above."},
+    {"id": "go-fixed-url", "file": "internal/handlers/docs.go", "line": 92, "note": "Fixed health-check URL; reuses `resp`."},
+    {"id": "go-test-file", "file": "internal/handlers/docs_test.go", "note": "sh -c in a *_test.go file; test code does not ship."}
+  ]
+}

@@ -1,0 +1,180 @@
+"""
+Unit tests for static analysis of JavaScript/TypeScript, Go, Java, Ruby, PHP
+and C#.
+
+The eval corpus (evals/corpus/sast_*) scores the rules end to end; these pin
+the mechanics the rules rely on -- taint tracking, splice detection, exclusions
+-- so a regex change that breaks one fails here with a readable name.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.scanners.base import IgnoreRules
+from app.scanners.polyglot import SUPPORTED_LANGUAGES, PolyglotSASTScanner
+from app.scanners.polyglot.context import FileContext
+from app.scanners.python.sast import SASTScanner
+
+
+def _scan(code: str, language: str, path: str = "src/app.x") -> list[str]:
+    scanner = PolyglotSASTScanner(Path("."), ignore=IgnoreRules())
+    return [f.extra["test_id"] for f in scanner.scan_text(code, language, path)]
+
+
+# ── Taint tracking ────────────────────────────────────────────────────────────
+
+def test_taint_flows_through_assignments():
+    lines = [
+        "const name = req.query.name;",
+        "const target = path.join(dir, name);",
+        "send(target);",
+    ]
+    ctx = FileContext("javascript", lines)
+    assert ctx.tainted("send(target);", 3)
+
+
+def test_sanitiser_clears_taint():
+    lines = [
+        'name := filepath.Base(r.URL.Query().Get("name"))',
+        "http.ServeFile(w, r, filepath.Join(dir, name))",
+    ]
+    assert not FileContext("go", lines).tainted(lines[1], 2)
+
+
+def test_reassignment_from_clean_value_clears_taint():
+    code = "\n".join([
+        "func A(w http.ResponseWriter, r *http.Request) {",
+        '\tname := r.URL.Query().Get("name")',
+        "\thttp.ServeFile(w, r, filepath.Join(dir, name))",
+        "}",
+        "func B(w http.ResponseWriter, r *http.Request) {",
+        '\tname := "logo.png"',
+        "\thttp.ServeFile(w, r, filepath.Join(dir, name))",
+        "}",
+    ])
+    hits = PolyglotSASTScanner(Path("."), ignore=IgnoreRules()).scan_text(code, "go", "h.go")
+    assert [f.line_start for f in hits] == [3]
+
+
+def test_overwriting_a_tainted_name_is_not_a_use():
+    lines = [
+        'out, err := exec.Command("sh", "-c", "x "+r.FormValue("f")).Output()',
+        'out, _ := exec.Command("git", "rev-parse", "HEAD").Output()',
+    ]
+    assert not FileContext("go", lines).tainted(lines[1], 2)
+
+
+def test_go_error_results_are_not_tainted():
+    lines = ['resp, err := http.Get(r.URL.Query().Get("u"))', "log.Println(err)"]
+    assert not FileContext("go", lines).tainted(lines[1], 2)
+
+
+def test_query_results_are_not_request_input():
+    lines = ["const rows = await db.query(sql, [req.query.id]);", "res.send(rows);"]
+    assert not FileContext("javascript", lines).tainted(lines[1], 2)
+
+
+def test_framework_bound_parameters_are_sources():
+    lines = ['public String get(@RequestParam("q") String term) {', "  run(term);"]
+    assert FileContext("java", lines).tainted(lines[1], 2)
+
+
+# ── Splice detection ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(("language", "line", "expected"), [
+    ("javascript", "q(`SELECT * FROM t WHERE a = '${term}'`)", True),
+    ("javascript", "q(`SELECT * FROM ${TABLE} WHERE a = $1`, [term])", False),
+    ("go", 'fmt.Sprintf("SELECT * FROM t WHERE a = \'%s\'", q)', True),
+    ("java", '"SELECT * FROM t WHERE a = \'" + term + "\'"', True),
+    ("php", '"SELECT * FROM $wpdb->posts WHERE ID = %d", $id', False),
+    ("php", '"SELECT * FROM posts WHERE title = \'$term\'"', True),
+    ("ruby", '"SELECT * FROM t WHERE a = \'#{name}\'"', True),
+    ("csharp", '$"SELECT * FROM t WHERE a = \'{q}\'"', True),
+])
+def test_values_spliced_into_sql(language, line, expected):
+    assert FileContext(language, [line]).dynamic(line, values_only=True) is expected
+
+
+# ── Rules ─────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(("language", "code", "rule"), [
+    ("javascript", "https.Agent({ rejectUnauthorized: false })", "VX-JS-TLS"),
+    ("javascript", 'jwt.verify(t, k, { algorithms: ["none"] })', "VX-JS-JWT-NONE"),
+    ("go", "&tls.Config{InsecureSkipVerify: true}", "VX-GO-TLS"),
+    ("java", 'Cipher.getInstance("DES")', "VX-JAVA-CIPHER"),
+    ("ruby", "http.verify_mode = OpenSSL::SSL::VERIFY_NONE", "VX-RB-TLS"),
+    ("ruby", "Document.new(params.require(:doc).permit!)", "VX-RB-MASS"),
+    ("php", "$h = md5($password);", "VX-PHP-HASH"),
+    ("php", "unserialize($_COOKIE['s']);", "VX-PHP-DESER"),
+    ("csharp", "var f = new BinaryFormatter();", "VX-CS-DESER"),
+])
+def test_rule_fires(language, code, rule):
+    assert rule in _scan(code, language)
+
+
+@pytest.mark.parametrize(("language", "code"), [
+    ("javascript", "const m = /^(\\d+)$/.exec(req.params.id);"),          # RegExp, not a shell
+    ("javascript", "// exec(`rm -rf ${req.body.dir}`)"),                    # a comment
+    ("javascript", "const colour = colours[Math.floor(Math.random() * 4)];"),
+    ("go", 'out, _ := exec.Command("git", "rev-parse", "HEAD").Output()'),
+    ("ruby", 'system("git", "log", "--", params[:path])'),                  # argv form
+    ("ruby", "Rails.cache.read(key, raw: true)"),                           # raw: is not raw()
+    ("php", "assert($this->registry !== null);"),
+    ("php", "echo htmlspecialchars($_GET['q'], ENT_QUOTES, 'UTF-8');"),
+    ("php", '$wpdb->query("ALTER TABLE `$table` ADD INDEX ( `$index` )");'),
+    ("csharp", "var s = Path.Combine(dir, Path.GetFileName(Request.Query[\"f\"]));"),
+])
+def test_safe_forms_are_quiet(language, code):
+    assert _scan(code, language) == []
+
+
+def test_sql_severity_follows_request_input():
+    scanner = PolyglotSASTScanner(Path("."), ignore=IgnoreRules())
+    tainted = scanner.scan_text("q(`SELECT a FROM t WHERE b = '${req.query.b}'`)", "javascript", "a.js")
+    internal = scanner.scan_text("q(`SELECT a FROM t WHERE b = '${state}'`)", "javascript", "a.js")
+    assert [f.severity for f in tainted] == ["high"]
+    assert [f.severity for f in internal] == ["medium"]
+
+
+def test_one_flow_is_one_finding():
+    code = "\n".join([
+        "const target = path.join(DIR, req.params.name);",
+        "res.download(target);",
+    ])
+    assert _scan(code, "javascript") == ["VX-JS-PATH"]
+
+
+# ── Files and exclusions ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("rel", [
+    "internal/h_test.go", "src/__tests__/a.ts", "src/a.spec.ts", "spec/models/user_spec.rb",
+    "src/test/java/com/acme/AppTest.java", "db/migrate/001_init.rb", "public/app.min.js",
+    "types/index.d.ts",
+])
+def test_test_and_generated_files_are_skipped(tmp_path: Path, rel: str):
+    target = tmp_path / rel
+    target.parent.mkdir(parents=True)
+    target.write_text("const agent = new https.Agent({ rejectUnauthorized: false });\n"
+                      "tls.Config{InsecureSkipVerify: true}\n")
+    assert PolyglotSASTScanner(tmp_path).scan() == []
+
+
+def test_vemirixignore_is_honoured(tmp_path: Path):
+    (tmp_path / ".vemirixignore").write_text("legacy/\n")
+    (tmp_path / "legacy").mkdir()
+    (tmp_path / "legacy" / "client.go").write_text("x := &tls.Config{InsecureSkipVerify: true}\n")
+    assert PolyglotSASTScanner(tmp_path).scan() == []
+
+
+def test_coverage_gap_no_longer_lists_supported_languages(tmp_path: Path):
+    for i in range(5):
+        (tmp_path / f"m{i}.go").write_text("package m\n")
+        (tmp_path / f"m{i}.rs").write_text("fn main() {}\n")
+    gap = SASTScanner(tmp_path)._coverage_gap()
+    assert gap is not None
+    assert "Rust (5 files)" in gap.description
+    assert "Go (" not in gap.description
+    for name in SUPPORTED_LANGUAGES.values():
+        assert name in gap.description          # named as covered

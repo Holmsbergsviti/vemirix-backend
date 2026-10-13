@@ -1,0 +1,27 @@
+{
+  "case": "sast_ruby",
+  "description": "A Rails controller, view and API client: interpolated where(), order() from params, permit!, backticks, send_file over a joined path, Net::HTTP to a param, Marshal.load of a param, an open redirect, public_send of a param, raw in ERB and VERIFY_NONE. Traps are hash conditions, placeholders, permit with a list, argv-form commands, basename'd paths, path-helper redirects and Marshal on the service's own cache. Written alongside the rules: a regression guard, not an accuracy measure.",
+  "expected": [
+    {"id": "rb-where-interpolation", "file": "app/controllers/documents_controller.rb", "line": 8, "category": "sast", "severity": "high", "note": "Search term interpolated into a where() fragment."},
+    {"id": "rb-order-param", "file": "app/controllers/documents_controller.rb", "line": 16, "category": "sast", "severity": "high", "note": "order() inserts its argument as raw SQL."},
+    {"id": "rb-permit-bang", "file": "app/controllers/documents_controller.rb", "line": 20, "category": "sast", "severity": "high", "note": "Any attribute settable from the request, including owner_id."},
+    {"id": "rb-backticks", "file": "app/controllers/documents_controller.rb", "line": 31, "category": "sast", "severity": "high", "note": "Param interpolated into a backtick shell command."},
+    {"id": "rb-send-file-traversal", "file": "app/controllers/documents_controller.rb", "line": 46, "category": "sast", "severity": "high", "note": "send_file over a joined, unsanitised name."},
+    {"id": "rb-ssrf", "file": "app/controllers/documents_controller.rb", "line": 55, "category": "sast", "severity": "high", "note": "Fetches a customer-supplied URL."},
+    {"id": "rb-marshal-param", "file": "app/controllers/documents_controller.rb", "line": 60, "category": "sast", "severity": "critical", "note": "Marshal.load on request data: RCE."},
+    {"id": "rb-open-redirect", "file": "app/controllers/documents_controller.rb", "line": 65, "category": "sast", "severity": "medium", "note": "Redirect target from the request."},
+    {"id": "rb-public-send", "file": "app/controllers/documents_controller.rb", "line": 74, "category": "sast", "severity": "high", "note": "Request chooses which public method runs: destroy, update_columns, anything."},
+    {"id": "rb-raw-erb", "file": "app/views/documents/show.html.erb", "line": 2, "category": "sast", "severity": "high", "note": "Param rendered with escaping off."},
+    {"id": "rb-verify-none", "file": "lib/billing_client.rb", "line": 9, "category": "configuration", "severity": "high", "note": "Billing client accepts any certificate."}
+  ],
+  "traps": [
+    {"id": "rb-hash-conditions", "file": "app/controllers/documents_controller.rb", "line": 12, "note": "Hash conditions are parameterised."},
+    {"id": "rb-permit-list", "file": "app/controllers/documents_controller.rb", "line": 26, "note": "Explicit permit list."},
+    {"id": "rb-open3-argv", "file": "app/controllers/documents_controller.rb", "line": 36, "note": "Fixed argv, no shell."},
+    {"id": "rb-system-argv", "file": "app/controllers/documents_controller.rb", "line": 41, "note": "argv form with `--` before the param: no shell, no option injection."},
+    {"id": "rb-basename", "file": "app/controllers/documents_controller.rb", "line": 51, "note": "name reduced to File.basename first."},
+    {"id": "rb-path-helper-redirect", "file": "app/controllers/documents_controller.rb", "line": 69, "note": "Redirect to a route helper; the param only sets a query value."},
+    {"id": "rb-own-cache-marshal", "file": "lib/billing_client.rb", "line": 14, "note": "Marshal.load of the service's own cache file; no request input."},
+    {"id": "rb-spec", "file": "spec/documents_spec.rb", "note": "Shelling out in an RSpec hook; test code does not ship."}
+  ]
+}

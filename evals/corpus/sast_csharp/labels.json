@@ -1,0 +1,25 @@
+{
+  "case": "sast_csharp",
+  "description": "An ASP.NET Core API and Razor view: interpolated SqlCommand text, Process.Start through /bin/sh, PhysicalFile over Path.Combine, SSRF via HttpClient, BinaryFormatter on the request body, an open redirect, Html.Raw of a query value, an accept-any-certificate callback and TripleDES. Traps are the parameterised command, Path.GetFileName, a fixed URL, a fixed process, an IsLocalUrl-guarded redirect, Html.Raw of server-rendered markup and AesGcm. Written alongside the rules: a regression guard, not an accuracy measure.",
+  "expected": [
+    {"id": "cs-sql-interpolation", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 27, "category": "sast", "severity": "high", "note": "Query string interpolated into SqlCommand text."},
+    {"id": "cs-path-traversal", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 42, "category": "sast", "severity": "high", "note": "Path.Combine with a customer name: an absolute path discards UploadDir entirely."},
+    {"id": "cs-shell", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 55, "category": "sast", "severity": "high", "note": "Form value concatenated into a /bin/sh -c command."},
+    {"id": "cs-ssrf", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 69, "category": "sast", "severity": "high", "note": "Fetches a customer-supplied URL."},
+    {"id": "cs-binaryformatter", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 83, "category": "sast", "severity": "critical", "note": "BinaryFormatter over the request body: RCE. The scanner sees the request body one line later and so says high."},
+    {"id": "cs-open-redirect", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 90, "category": "sast", "severity": "medium", "note": "Unchecked returnUrl."},
+    {"id": "cs-html-raw-query", "file": "src/Docs.Api/Views/Documents/Show.cshtml", "line": 3, "category": "sast", "severity": "high", "note": "Query value rendered with encoding off."},
+    {"id": "cs-accept-any-cert", "file": "src/Docs.Api/Billing.cs", "line": 12, "category": "configuration", "severity": "high", "note": "Billing client accepts any certificate."},
+    {"id": "cs-tripledes", "file": "src/Docs.Api/Billing.cs", "line": 19, "category": "sast", "severity": "medium", "note": "Deprecated 64-bit block cipher."}
+  ],
+  "traps": [
+    {"id": "cs-parameterised", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 34, "note": "Parameterised SqlCommand."},
+    {"id": "cs-getfilename", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 49, "note": "Name reduced with Path.GetFileName."},
+    {"id": "cs-fixed-process", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 62, "note": "Fixed program and arguments."},
+    {"id": "cs-fixed-url", "file": "src/Docs.Api/Controllers/DocumentsController.cs", "line": 76, "note": "Fixed URL."},
+    {"id": "cs-local-redirect", "file": "src/Docs.Api/Controllers/AccountController.cs", "note": "Redirect guarded by Url.IsLocalUrl."},
+    {"id": "cs-html-raw-model", "file": "src/Docs.Api/Views/Documents/Show.cshtml", "line": 4, "note": "Server-rendered markup, no request input."},
+    {"id": "cs-aesgcm", "file": "src/Docs.Api/Billing.cs", "line": 24, "note": "Authenticated encryption."},
+    {"id": "cs-test", "file": "tests/Docs.Api.Tests/DocumentsControllerTests.cs", "note": "Shelling out in test cleanup."}
+  ]
+}
