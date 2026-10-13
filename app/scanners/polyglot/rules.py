@@ -93,7 +93,7 @@ RULES: tuple[Rule, ...] = (
            r"|QueryRowContext|ExecContext|executeQuery|executeUpdate|execute|prepareStatement|createQuery"
            r"|createNativeQuery|find_by_sql|exec_query|FromSqlRaw|ExecuteSqlRaw)|->(?:query|exec|prepare)"
            r"|\bnew\s+SqlCommand|\b(?:mysqli_query|pg_query))"
-           r"\s*\(\s*(?:ctx\s*,\s*|\$\w+\s*,\s*)?(?P<arg>\$?[A-Za-z_][\w.]*(?:\[[^\]]*\])?)\s*[,)]"),
+           r"\s*\(\s*(?:ctx\s*,\s*|\$(?:conn\w*|link|con|db|dbh|mysqli|connection|pdo)\s*,\s*)?(?P<arg>\$?[A-Za-z_][\w.]*(?:\[[^\]]*\])?)\s*[,)]"),
         "high", 89,
         "The whole query text comes from the request: whoever sends it chooses the "
         "query.",
@@ -562,7 +562,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "VX-CS-SSRF", CS, "Outbound request to a customer-supplied URL",
-        _r(r"\.(?:GetAsync|GetStringAsync|GetStreamAsync|GetByteArrayAsync|PostAsync|SendAsync|DownloadString|DownloadData|OpenRead)\s*\(|\bnew\s+Uri\s*\(|\bWebRequest\.Create\s*\("),
+        _r(r"\.(?:GetAsync|GetStringAsync|GetStreamAsync|GetByteArrayAsync|PostAsync|SendAsync|DownloadString|DownloadData|(?<!File\.)OpenRead)\s*\(|\bnew\s+Uri\s*\(|\bWebRequest\.Create\s*\("),
         "high", 918,
         "The server fetches whatever address the customer names, including internal "
         "services and the cloud metadata endpoint.",

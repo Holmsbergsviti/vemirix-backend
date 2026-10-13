@@ -12,14 +12,21 @@ using only the file the line is in:
 - **dynamic** -- does the line splice a non-constant expression into a string,
   by concatenation, interpolation or a format call?
 
-It is deliberately per-file and flow-insensitive. A variable named `id` that is
-tainted in one handler is treated as tainted in the next one too. That errs
-toward reporting, and the eval corpus's trap cases are what keep it honest.
+Within a file it is flow-insensitive. A variable named `id` that is tainted in
+one handler is treated as tainted in the next one too. That errs toward
+reporting, and the eval corpus's trap cases are what keep it honest.
+
+Across files and function calls, flow.py supplies two more facts per file:
+helper functions that return request input (extra sources), and function
+parameters that some caller passes request input into (seeds, scoped to the
+function body). Both carry an origin so a finding can say where its input
+came from.
 """
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 # Request input, per language. Kept to the forms frameworks actually expose:
 # Express/Koa/Lambda, net/http/Gin/Echo/mux, Servlet/Spring, Rails/Rack,
@@ -48,7 +55,8 @@ _SOURCES: dict[str, re.Pattern[str]] = {
         r"|\bcookies\["
     ),
     "php": re.compile(
-        r"\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b"
+        # `$_FILES[...]['tmp_name']` is a path PHP chose, not the uploader.
+        r"\$_(?:GET|POST|REQUEST|COOKIE|FILES(?!\s*\[[^\]]*\]\s*\[\s*['\"]tmp_name)|SERVER)\b"
         r"|\$request->(?:input|get|query|post|all|file|header)\("
         r"|\bphp://input\b"
     ),
@@ -154,7 +162,8 @@ _SANITIZER = re.compile(
     r"|FilenameUtils\.getName|getFileName|parseInt|parseFloat|Number|Integer\.parseInt|Long\.parseLong"
     r"|strconv\.Atoi|strconv\.Parse\w+|int\.Parse|long\.Parse|Guid\.Parse|UUID\.fromString|uuid\.Parse"
     r"|intval|floatval|encodeURIComponent|htmlspecialchars|htmlentities|escapeHtml|html\.EscapeString"
-    r"|url\.QueryEscape|CGI\.escapeHTML|ERB::Util\.h|Integer|Float)\s*\("
+    r"|url\.QueryEscape|CGI\.escapeHTML|ERB::Util\.h|Integer|Float|urlencode|rawurlencode|absint"
+    r"|esc_(?:url|attr|html|js|sql)|sanitize_(?:file_name|key|title|text_field|user)|wp_kses\w*)\s*\("
     r"|\(int\)|\.to_i\b|\.to_f\b"
 )
 
@@ -195,6 +204,16 @@ def _compile(names: set[str], language: str) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![\w$.@:'\"])(?:{alternatives})\b(?!\s*:(?!:))")
 
 
+@dataclass(frozen=True)
+class Seed:
+    """Parameters a caller elsewhere passes request input into."""
+
+    start: int            # first line of the function (1-based)
+    end: int              # last line of its body
+    names: tuple[str, ...]
+    origin: str           # where the input comes from, for the finding
+
+
 class FileContext:
     """
     Taint and interpolation facts for one source file.
@@ -203,56 +222,143 @@ class FileContext:
     lines above it, and an assignment from a clean value clears a name again.
     That is what keeps `name` in one handler from leaking into the next handler
     that happens to reuse the name for something sanitised.
+
+    Seeded parameters, and anything assigned from them, live only inside the
+    function they belong to: the caller vouches for that body and no further.
     """
 
-    def __init__(self, language: str, lines: list[str]) -> None:
+    def __init__(
+        self,
+        language: str,
+        lines: list[str],
+        sources: dict[str, str] | None = None,
+        seeds: list[Seed] | None = None,
+    ) -> None:
         self.language = language
         self._source = _SOURCES[language]
+        # Helpers defined elsewhere that hand back request input, by name.
+        self._helpers = sources or {}
+        self._helper_call = (
+            re.compile(
+                r"(?<![\w$])(?:" + "|".join(sorted(map(re.escape, self._helpers), key=len, reverse=True)) + r")\s*\("
+            )
+            if self._helpers else None
+        )
         self._interp = _INTERPOLATION[language]
         self._format = _FORMAT_CALL.get(language)
-        # Per line: the pattern for names tainted *before* that line runs.
+        # Per line: the pattern for names tainted *before* that line runs, and
+        # where each of those names got its input from (None: this file).
         self._before: list[re.Pattern[str] | None] = []
-        self._collect(lines)
+        self._origins_before: list[dict[str, str | None]] = []
+        self._collect(lines, sorted(seeds or [], key=lambda s: s.start))
 
-    def _collect(self, lines: list[str]) -> None:
+    def _is_source(self, text: str) -> bool:
+        return bool(self._source.search(text) or (self._helper_call and self._helper_call.search(text)))
+
+    def _source_origin(self, text: str) -> str | None:
+        if self._source.search(text) or not self._helper_call:
+            return None
+        m = self._helper_call.search(text)
+        return self._helpers[m.group(0).rstrip("( \t")] if m else None
+
+    def _collect(self, lines: list[str], seeds: list[Seed]) -> None:
         assign = _ASSIGNMENT[self.language]
         bound = _BOUND_PARAMETER.get(self.language)
-        names: set[str] = set()
+        # name -> origin. `names` hold for the rest of the file; `scoped` names
+        # came from a seed and expire with the function body (name -> end line).
+        names: dict[str, str | None] = {}
+        scoped: dict[str, tuple[int, str]] = {}
         pattern: re.Pattern[str] | None = None
+        origins: dict[str, str | None] = {}
+        pending = list(seeds)
 
-        for line in lines:
+        for lineno, line in enumerate(lines, start=1):
+            changed = False
+            for name in [n for n, (end, _) in scoped.items() if end < lineno]:
+                del scoped[name]
+                changed = True
+            while pending and pending[0].start <= lineno:
+                seed = pending.pop(0)
+                for name in seed.names:
+                    if name not in names:
+                        scoped[name] = (seed.end, seed.origin)
+                        changed = True
+            if changed:
+                pattern, origins = self._snapshot(names, scoped)
             self._before.append(pattern)
+            self._origins_before.append(origins)
             if is_comment(line, self.language):
                 continue
             changed = False
             if bound:
                 for name in bound.findall(line):
                     if name not in names:
-                        names.add(name)
+                        names[name] = None
                         changed = True
             for m in assign.finditer(line):
                 rhs = m.group("rhs")
+                hit = pattern.search(rhs) if pattern else None
                 tainted = (
-                    bool(self._source.search(rhs) or (pattern and pattern.search(rhs)))
+                    bool(self._is_source(rhs) or hit)
                     and not _NO_PROPAGATION.search(rhs)
                     and not _SANITIZER.search(rhs)
                 )
+                via = self._name_of(hit) if hit and not self._is_source(rhs) else None
                 for name in _names(m.group("lhs"), self.language):
-                    if tainted and name not in names:
-                        names.add(name)
-                        changed = True
-                    elif not tainted and name in names:
-                        names.discard(name)
+                    if tainted and via in scoped:
+                        # Derived from a seeded parameter: same scope as it.
+                        if name not in names and scoped.get(name) != scoped[via]:
+                            scoped[name] = scoped[via]
+                            changed = True
+                    elif tainted:
+                        origin = origins.get(via) if via else self._source_origin(rhs)
+                        if name not in names:
+                            names[name] = origin
+                            changed = True
+                    elif name in names or name in scoped:
+                        names.pop(name, None)
+                        scoped.pop(name, None)
                         changed = True
             if changed:
-                pattern = _compile(names, self.language)
+                pattern, origins = self._snapshot(names, scoped)
+
+    def _snapshot(
+        self, names: dict[str, str | None], scoped: dict[str, tuple[int, str]]
+    ) -> tuple[re.Pattern[str] | None, dict[str, str | None]]:
+        origins = {n: o for n, (_, o) in scoped.items()}
+        origins.update(names)
+        return _compile(set(origins), self.language), origins
+
+    def _name_of(self, match: re.Match[str]) -> str:
+        return match.group(0)
 
     def tainted(self, text: str, lineno: int) -> bool:
         """`text` (a line, or one argument on it) uses request input."""
-        if self._source.search(text):
+        if self._is_source(text):
             return True
         pattern = self._before[lineno - 1] if 0 < lineno <= len(self._before) else None
         return bool(pattern and pattern.search(self._without_targets(text)))
+
+    def origin(self, text: str, lineno: int) -> str | None:
+        """
+        Where the request input in `text` comes from, when that is another
+        function or file; None when it is read on this line or in this file.
+        """
+        if self._source.search(text):
+            return None
+        helper = self._source_origin(text)
+        if helper:
+            return helper
+        if not 0 < lineno <= len(self._before) or not self._before[lineno - 1]:
+            return None
+        origins = self._origins_before[lineno - 1]
+        found = None
+        for m in self._before[lineno - 1].finditer(self._without_targets(text)):
+            origin = origins.get(self._name_of(m))
+            if origin is None:
+                return None          # some input on the line is read right here
+            found = found or origin
+        return found
 
     def _without_targets(self, text: str) -> str:
         """

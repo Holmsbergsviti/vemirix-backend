@@ -1,15 +1,15 @@
 {
   "summary": {
-    "true_positives": 85,
+    "true_positives": 92,
     "false_negatives": 7,
     "false_positives": 5,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 90,
-    "precision": 0.9444,
-    "recall": 0.9239,
-    "f1": 0.9341,
-    "reports_per_issue": 1.06,
+    "reported_total": 97,
+    "precision": 0.9485,
+    "recall": 0.9293,
+    "f1": 0.9388,
+    "reports_per_issue": 1.05,
     "severity_mismatches": [
       {
         "label_id": "cs-binaryformatter",
@@ -49,6 +49,16 @@
       "reported_total": 0,
       "expected_total": 0,
       "true_positives": 0,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_crossfile",
+      "reported_total": 7,
+      "expected_total": 7,
+      "true_positives": 7,
       "false_negatives": [],
       "false_positives": [],
       "duplicates": [],

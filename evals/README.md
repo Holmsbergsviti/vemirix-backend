@@ -24,21 +24,32 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 13.10.2026 against `evals/corpus` and `evals/history` (17 cases, 92
+Recorded 13.10.2026 against `evals/corpus` and `evals/history` (18 cases, 99
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
-| **Precision** | **94.4%** | |
-| **Recall** | **92.4%** | 85 of 92 real issues found. |
-| F1 | 93.4% | |
-| Reports per issue | 1.06 | |
-| True positives | 85 | |
+| **Precision** | **94.8%** | |
+| **Recall** | **92.9%** | 92 of 99 real issues found. |
+| F1 | 93.9% | |
+| Reports per issue | 1.05 | |
+| True positives | 92 | |
 | False negatives | 7 | |
 | False positives | 5 | |
 | Duplicates | 0 | |
 
-The small rise is the two git-history cases, which score 100% and were written
+The rise is `sast_crossfile`: request input read in one file and misused in
+another, once per polyglot language, with traps for the shapes that made
+cross-file tracking noisy on real code (a `Guid` or `long` parameter, a
+library-style method name, PHP's upload temp path). It scores 100% and was
+written with the feature, so it is a regression guard like the `sast_<lang>`
+cases; without cross-file tracking it finds none of its 7. The real-repository
+check is in `docs/scanning.md`.
+
+The baseline before it (13.10.2026, 17 cases, 92 issues) read 94.4% precision
+and 92.4% recall.
+
+Its small rise was the two git-history cases, which score 100% and were written
 with the scanner, so they are regression guards like the `sast_<lang>` cases
 below. Without history scanning, `history_removed` misses 3 of its 5.
 

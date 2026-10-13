@@ -178,3 +178,102 @@ def test_coverage_gap_no_longer_lists_supported_languages(tmp_path: Path):
     assert "Go (" not in gap.description
     for name in SUPPORTED_LANGUAGES.values():
         assert name in gap.description          # named as covered
+
+
+# ── Across files and function calls ───────────────────────────────────────────
+
+def _repo(tmp_path: Path, files: dict[str, str]) -> list[tuple[str, str, int]]:
+    for rel, code in files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(code)
+    return [(f.extra["test_id"], f.file_path, f.line_start) for f in PolyglotSASTScanner(tmp_path).scan()]
+
+
+def test_input_passed_to_another_file_reaches_its_sink(tmp_path: Path):
+    found = _repo(tmp_path, {
+        "src/routes.js": "app.get('/f', (req, res) => readUpload(req.query.name));\n",
+        "src/storage.js": "export function readUpload(name) {\n  return fs.readFile(path.join(DIR, name));\n}\n",
+    })
+    assert found == [("VX-JS-PATH", "src/storage.js", 2)]
+    finding = PolyglotSASTScanner(tmp_path).scan()[0]
+    assert finding.extra["taint_origin"] == "passed into `readUpload()` from src/routes.js:1"
+    assert "src/routes.js:1" in finding.description
+    assert finding.extra["confidence"] == "medium"
+
+
+def test_helper_returning_input_is_a_source(tmp_path: Path):
+    found = _repo(tmp_path, {
+        "internal/web/params.go": 'package web\n\nfunc Param(r *http.Request, k string) string {\n'
+                                  "\treturn r.URL.Query().Get(k)\n}\n",
+        "internal/web/proxy.go": 'package web\n\nfunc Proxy(w http.ResponseWriter, r *http.Request) {\n'
+                                 '\tresp, _ := http.Get(Param(r, "url"))\n\tdefer resp.Body.Close()\n}\n',
+    })
+    assert found == [("VX-GO-SSRF", "internal/web/proxy.go", 4)]
+
+
+def test_a_seeded_parameter_is_input_only_inside_its_function(tmp_path: Path):
+    found = _repo(tmp_path, {
+        "a.php": "<?php\nshow_file($_GET['f']);\n",
+        "b.php": "<?php\nfunction show_file($name)\n{\n    readfile($name);\n}\n\n"
+                 "function other()\n{\n    $name = CONFIG_DIR;\n    readfile($name);\n}\n",
+    })
+    assert found == [("VX-PHP-FILE", "b.php", 4)]
+
+
+def test_typed_parameters_that_cannot_hold_text_are_not_seeded(tmp_path: Path):
+    found = _repo(tmp_path, {
+        "Api/Items.cs": "public class Items {\n"
+                        "    public IActionResult Get([FromRoute] Guid id) => Content(_s.CachePath(id));\n}\n",
+        "Svc/Store.cs": "public class Store {\n    public string CachePath(Guid id)\n    {\n"
+                        '        return File.ReadAllText(Path.Combine(_root, $"{id}.json"));\n    }\n}\n',
+    })
+    assert found == []
+
+
+def test_library_method_names_do_not_resolve_by_name(tmp_path: Path):
+    found = _repo(tmp_path, {
+        "src/routes.js": "app.post('/x', (req, res) => { res.send(req.body.msg); });\n",
+        "src/mail.js": "export const mailer = {\n  send(msg) {\n    fs.writeFile(msg, '');\n  },\n};\n",
+    })
+    assert ("VX-JS-PATH", "src/mail.js", 3) not in found
+
+
+def test_ambiguous_names_do_not_resolve(tmp_path: Path):
+    body = "export function load(name) {\n  return fs.readFile(path.join(DIR, name));\n}\n"
+    found = _repo(tmp_path, {
+        "src/routes.js": "app.get('/f', (req, res) => loadReport(req.query.name));\n",
+        "src/a/reports.js": body.replace("load(", "loadReport("),
+        "src/b/reports.js": body.replace("load(", "loadReport("),
+    })
+    assert found == []
+
+
+def test_flows_stop_after_two_calls(tmp_path: Path):
+    found = _repo(tmp_path, {
+        "src/a.js": "app.get('/f', (req, res) => hopOne(req.query.n));\n",
+        "src/b.js": "export function hopOne(n) {\n  hopTwo(n);\n}\n",
+        "src/c.js": "export function hopTwo(n) {\n  fs.readFile(n);\n  hopThree(n);\n}\n",
+        "src/d.js": "export function hopThree(n) {\n  fs.readFile(n);\n}\n",
+    })
+    assert found == [("VX-JS-PATH", "src/c.js", 2)]
+
+
+def test_a_function_named_like_a_sink_is_not_a_call_to_it(tmp_path: Path):
+    found = _repo(tmp_path, {
+        "a.php": "<?php\nlist_dir($_GET['d']);\n",
+        "b.php": "<?php\nclass Dirs\n{\n    private static function scandir($path)\n    {\n"
+                 "        return scandir($path);\n    }\n}\n"
+                 "function list_dir($dir)\n{\n    return Dirs::scandir($dir);\n}\n",
+    })
+    assert ("VX-PHP-FILE", "b.php", 4) not in found
+
+
+@pytest.mark.parametrize("language,code", [
+    ("php", "<?php\n$tmp = $_FILES['doc']['tmp_name'];\n$bytes = file_get_contents($tmp);\n"),
+    ("php", "<?php\n$s = esc_html($_GET['s']);\necho $s;\n"),
+    ("php", "<?php\n$wpdb->get_var($wpdb->prepare($sql, $_GET['slug']));\n"),
+    ("csharp", "var stream = AsyncFile.OpenRead(Request.Query[\"path\"]);\n"),
+])
+def test_quiet_forms_found_on_real_code(language, code):
+    assert _scan(code, language) == []

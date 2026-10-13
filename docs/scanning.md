@@ -308,8 +308,9 @@ reachable and that its content matched; the body is withheld.
 
 JavaScript/TypeScript, Go, Java, Ruby, PHP and C# go through Vemirix's own rules
 (`app/scanners/polyglot/`). No toolchain, no network, nothing to install: the
-rules are regular expressions over source lines plus a small amount of per-file
-data flow. Each rule is a *sink* and a condition on what reaches it:
+rules are regular expressions over source lines plus a small amount of data
+flow, within a file and across calls between files. Each rule is a *sink* and
+a condition on what reaches it:
 
 | Condition | Meaning | Examples |
 |---|---|---|
@@ -338,16 +339,70 @@ injection that matters is in values. SQL with request input reaching it is
 **One flow, one finding.** `target = join(dir, name)` followed by
 `send(target)` is one path traversal, reported on its first line.
 
-What it cannot do, stated so nobody mistakes silence for safety: it does not
-follow values across files or through function calls, it does not know that a
-helper validates its argument, and ASP.NET MVC actions that bind parameters
-without a `[From...]` attribute are not treated as request input.
+**Across files and function calls.** A handler that reads `req.query.name`
+and hands it to `readUpload(name)` in another file is followed into
+`readUpload`, and a sink there is reported with where the input came from:
+*passed into `readUpload()` from src/routes/files.ts:9*. Small helpers that
+return request input (`getParam(r, "id")`, `const q = (req, k) => req.query[k]`)
+count as request sources wherever they are called. Flows are followed two calls
+deep from where the request is read.
 
-**Measured noise on real code** (13.10.2026, rules as merged): OWASP Juice Shop
-20 findings, its deliberate SQL injection, SSRF and path traversal among them;
-Mastodon 4; Jellyfin 5; spring-petclinic 0; gin-gonic/examples 0. WordPress core
-134, of which 101 are `medium` SQL built from WordPress's own fragments
-(`$where`, `$orderby`) — the same pattern Bandit's B608 reports in Python.
+There is no parser and no type checker behind this, only names, so the rules
+for joining a call to a definition are strict, and each one exists because the
+looser version reported something on a real repository:
+
+- A call resolves to its own file first, then to the only definition of that
+  name in the language, narrowed by argument count, by the qualifier naming the
+  file or Go package, and by directory. Two candidates left means no edge.
+- A bare call never reaches another file's class member; in Java and C#, which
+  have no free functions, a bare call stays in its file.
+- Library-style method names (`send`, `get`, `find`, `info`, `load`, ...) never
+  resolve across files when called on an object: `res.send(req.body)` is
+  Express's `send`, not the repository's.
+- In Java, C# and Go a parameter is only seeded when its declared type can hold
+  text — `string`, `String`, `Uri`, `[]byte`, a list of strings. `Guid itemId`
+  and `long id` cannot carry `../`. The cost: the application's own DTO
+  classes (`save(UserDto dto)`) are not followed.
+- Sanitisers and lookups at the call break the flow, as they do in an
+  assignment: `renderInvoice(Number(req.params.id))` passes a number.
+- A helper counts as a source only if it is short (an accessor, twelve lines or
+  fewer) and returns the input; a long function that reads the request and
+  returns an id it just inserted is not one.
+
+Cross-file findings carry `medium` confidence, where the same flow inside one
+function is `high`: the edge was inferred from a name.
+
+What it cannot do, stated so nobody mistakes silence for safety: it does not
+know that a helper validates its argument, it does not follow input through
+object fields or framework dispatch (route tables, dependency injection by
+interface with several implementations), and ASP.NET MVC actions that bind
+parameters without a `[From...]` attribute are not treated as request input.
+
+**Measured noise on real code** (13.10.2026, with cross-file tracking): OWASP
+Juice Shop 20 findings, its deliberate SQL injection, SSRF and path traversal
+among them; Mastodon 4; Jellyfin 10; spring-petclinic 0; gin-gonic/examples 0.
+WordPress core 144, of which 101 are `medium` SQL built from WordPress's own
+fragments (`$where`, `$orderby`) — the same pattern Bandit's B608 reports in
+Python.
+
+Before cross-file tracking these read Jellyfin 5 and WordPress 134. The new
+findings are real flows from a request to a file, include or unserialize call
+that the application guards elsewhere: Jellyfin's configuration and library
+endpoints passing a route value into `Path.Combine`, WordPress's theme editor
+and upload paths, the HMAC-checked `unserialize` in the customizer. Six
+WordPress XSS findings went away in the same change, because WordPress's own
+escapers (`esc_html`, `esc_attr`, `sanitize_key`, ...) now count as
+sanitisers. Juice Shop, Mastodon, petclinic and gin-gonic/examples are
+unchanged.
+
+Recall on deliberately vulnerable apps: WebGoat gains two SQL injections where
+the lesson passes the query string into a helper that runs it, and WebGoat.NET
+gains its path manipulation lesson, where the handler hands the file name to
+`ResponseFile()`. NodeGoat, DVNA, RailsGoat and go-test-bench are unchanged;
+their flows either stay in one file or go through dispatch tables this does
+not read.
+
+Scanning takes about 1.7x as long: WordPress core 11s before, 19s after.
 
 ## Static analysis checks we disable
 
