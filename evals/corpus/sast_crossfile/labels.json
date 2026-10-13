@@ -1,0 +1,21 @@
+{
+  "case": "sast_crossfile",
+  "description": "Request input read in one file and used in another, in each of the six polyglot languages: a route handler or controller passes it to a service, store or view helper that does the damage, or a small helper hands it back to the route. Traps are the same shapes made safe by what crosses the boundary: a number or Guid parameter, a sanitiser at the call, PHP's own upload temp path, and a library-style method name (`logger.info`) that a repository-defined method happens to share. Written alongside the cross-file tracking, so it is a regression guard, not an accuracy measure.",
+  "expected": [
+    {"id": "xf-js-path-service", "file": "web/src/lib/storage.ts", "line": 8, "category": "sast", "severity": "high", "note": "Route parameter from routes/files.ts joined onto the upload directory in the storage module: ../../etc/passwd escapes it."},
+    {"id": "xf-js-ssrf-helper", "file": "web/src/routes/files.ts", "line": 20, "category": "sast", "severity": "high", "note": "queryParam() in lib/params.ts returns req.query[key]; the route fetches whatever URL comes back."},
+    {"id": "xf-go-path-store", "file": "api/internal/store/files.go", "line": 12, "category": "sast", "severity": "high", "note": "Handler passes a query value to store.OpenReport, which joins it onto the reports root."},
+    {"id": "xf-java-ssrf-service", "file": "billing/src/main/java/com/acme/billing/WebhookService.java", "line": 11, "category": "sast", "severity": "high", "note": "@RequestParam callbackUrl from the controller opened as a URL in the service: a webhook tester that reaches the metadata endpoint."},
+    {"id": "xf-php-include-view", "file": "portal/lib/view.php", "line": 5, "category": "sast", "severity": "critical", "note": "$_GET['page'] passed to render_page(), which includes it: local file inclusion."},
+    {"id": "xf-cs-path-store", "file": "media/Services/DocumentStore.cs", "line": 12, "category": "sast", "severity": "high", "note": "[FromQuery] path from the controller combined onto the document root in the store."},
+    {"id": "xf-rb-ssrf-service", "file": "shop/app/services/catalog_importer.rb", "line": 5, "category": "sast", "severity": "high", "note": "params[:feed_url] from the controller fetched by the importer service."}
+  ],
+  "traps": [
+    {"id": "xf-js-number-arg", "file": "web/src/lib/storage.ts", "line": 12, "note": "renderInvoice is only ever called with Number(...): a number cannot traverse a path."},
+    {"id": "xf-js-generic-method", "file": "web/src/lib/log.ts", "line": 7, "note": "logger.info(req.body.message) writes the message as file content to a fixed path. `info` is a library-style name; resolving it by name alone is how a taint engine drowns its users."},
+    {"id": "xf-go-sanitised-at-call", "file": "api/internal/store/files.go", "line": 16, "note": "The year is strconv.Atoi'd in the handler and the parameter is an int."},
+    {"id": "xf-java-long-param", "file": "billing/src/main/java/com/acme/billing/StatementService.java", "line": 13, "note": "@PathVariable long id: the type alone rules out ../ in the path."},
+    {"id": "xf-php-upload-tmp", "file": "portal/lib/uploads.php", "line": 7, "note": "$_FILES[...]['tmp_name'] is a path PHP chose for the upload, not one the uploader chose."},
+    {"id": "xf-cs-guid-param", "file": "media/Services/DocumentStore.cs", "line": 17, "note": "[FromRoute] Guid itemId: a Guid formats as hex digits and dashes, never a path."}
+  ]
+}

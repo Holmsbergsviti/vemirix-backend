@@ -153,7 +153,9 @@ All endpoints are under `/api/v1`. Authenticate, link a repo, start a scan, read
 TypeScript, Go, Ruby, Java, PHP, Rust and C#. **Static analysis** covers Python
 (Bandit) and JavaScript / TypeScript, Go, Java, Ruby, PHP and C# (Vemirix's own
 rules: SQL and command injection, SSRF, path traversal, XSS, open redirects,
-unsafe deserialization, disabled TLS verification, weak crypto). A scan of a
+unsafe deserialization, disabled TLS verification, weak crypto), following
+request input from the handler that reads it into the service or helper in
+another file that misuses it. A scan of a
 repository containing other languages — Rust, Kotlin, Swift, C/C++ — says so in
 the report rather than quietly returning nothing for them.
 

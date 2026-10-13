@@ -14,6 +14,7 @@ from pathlib import Path
 
 from app.scanners.base import RawFinding, ScannerBase
 from app.scanners.polyglot.context import FileContext, is_comment
+from app.scanners.polyglot.flow import SourceFile, analyse, parse
 from app.scanners.polyglot.rules import RULES, Rule
 from app.scanners.python.secrets import _TEST_FILENAME
 
@@ -78,7 +79,7 @@ class PolyglotSASTScanner(ScannerBase):
             return True
 
     def scan(self) -> list[RawFinding]:
-        findings: list[RawFinding] = []
+        files: list[SourceFile] = []
         for path in sorted(self.repo_path.rglob("*")):
             language = language_of(path)
             if not language or not path.is_file() or self._is_ignored(path):
@@ -90,12 +91,27 @@ class PolyglotSASTScanner(ScannerBase):
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            findings.extend(self.scan_text(text, language, rel))
+            files.append(parse(rel, language, text.splitlines()))
+        # Request input crosses files through function calls: a handler reads
+        # it, a service in another file uses it. analyse() works out which
+        # parameters and helpers carry it before any file is judged.
+        flows = analyse(files)
+        findings: list[RawFinding] = []
+        for src in files:
+            ctx = flows[src.rel].context(src)
+            findings.extend(self._scan_lines(src, ctx))
         return findings
 
     def scan_text(self, text: str, language: str, rel: str) -> list[RawFinding]:
-        lines = text.splitlines()
-        ctx = FileContext(language, lines)
+        """One file on its own, with no other files to take input from."""
+        src = parse(rel, language, text.splitlines())
+        return self._scan_lines(src, analyse([src])[rel].context(src))
+
+    def _scan_lines(self, src: SourceFile, ctx: FileContext) -> list[RawFinding]:
+        lines, language, rel = src.lines, src.language, src.rel
+        text = "\n".join(lines)
+        # `function scandir($path)` defines a scandir; it does not call one.
+        defined_at = {fn.line: fn.name for fn in src.defs}
         rules = _RULES_BY_LANGUAGE[language]
         active = [r for r in rules if not (r.file_unless and r.file_unless.search(text))]
 
@@ -109,6 +125,8 @@ class PolyglotSASTScanner(ScannerBase):
                 if not match:
                     continue
                 if rule.unless and rule.unless.search(line):
+                    continue
+                if lineno in defined_at and re.search(rf"\b{re.escape(defined_at[lineno])}\s*\(", match.group(0)):
                     continue
                 # A rule may name the argument that matters; then only that
                 # argument's provenance counts, not everything else on the line.
@@ -127,18 +145,30 @@ class PolyglotSASTScanner(ScannerBase):
                     reported[rule.id] = lineno
                     continue
                 reported[rule.id] = lineno
-                out.append(self._finding(rule, language, rel, lineno, line, tainted))
+                origin = ctx.origin(subject, lineno) if tainted else None
+                out.append(self._finding(rule, language, rel, lineno, line, tainted, origin))
         return out
 
     def _finding(
-        self, rule: Rule, language: str, rel: str, lineno: int, line: str, tainted: bool
+        self, rule: Rule, language: str, rel: str, lineno: int, line: str, tainted: bool,
+        origin: str | None = None,
     ) -> RawFinding:
         severity = rule.severity
         if tainted and rule.tainted_severity:
             severity = rule.tainted_severity
         description = rule.why
-        if tainted and rule.when != "tainted":
+        if origin:
+            description += f"\n\nRequest input reaches this line from another function: {origin}."
+        elif tainted and rule.when != "tainted":
             description += "\n\nRequest input reaches this line."
+        confidence = rule.confidence
+        if tainted and rule.confidence == "medium" and not origin:
+            # Source and sink in one place is as sure as this scanner gets; a
+            # flow inferred across calls by name stays at medium.
+            confidence = "high"
+        extra = {"confidence": confidence, "test_id": rule.id, "language": SUPPORTED_LANGUAGES[language]}
+        if origin:
+            extra["taint_origin"] = origin
         return RawFinding(
             scanner=self.name,
             severity=severity,
@@ -149,9 +179,5 @@ class PolyglotSASTScanner(ScannerBase):
             line_start=lineno,
             evidence=line.strip()[:_EVIDENCE_CHARS] or None,
             remediation=f"CWE-{rule.cwe}. {rule.fix}",
-            extra={
-                "confidence": "high" if tainted and rule.confidence == "medium" else rule.confidence,
-                "test_id": rule.id,
-                "language": SUPPORTED_LANGUAGES[language],
-            },
+            extra=extra,
         )
