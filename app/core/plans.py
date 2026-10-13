@@ -49,6 +49,11 @@ class ScanBudget:
     max_scanner_seconds: int
     max_findings_persisted: int
 
+    # How many commits back the git-history secrets scan reads. Also the clone
+    # depth, so it bounds bandwidth and disk as well as scanner time. 0 turns
+    # history scanning off.
+    max_history_commits: int
+
     # AI stage. max_ai_findings = 0 means the reasoning layer never runs, so a
     # free scan costs no tokens at all — the deterministic risk score does not
     # call a model.
@@ -72,6 +77,7 @@ BUDGETS: dict[str, ScanBudget] = {
         max_files=5_000,
         max_scanner_seconds=120,
         max_findings_persisted=200,
+        max_history_commits=200,
         max_ai_findings=0,
         max_ai_tokens=0,
         ai_model_profile="fast",
@@ -82,6 +88,7 @@ BUDGETS: dict[str, ScanBudget] = {
         max_files=50_000,
         max_scanner_seconds=600,
         max_findings_persisted=500,
+        max_history_commits=2_000,
         max_ai_findings=25,
         max_ai_tokens=200_000,
         ai_model_profile="balanced",
@@ -92,6 +99,7 @@ BUDGETS: dict[str, ScanBudget] = {
         max_files=500_000,
         max_scanner_seconds=1_800,
         max_findings_persisted=5_000,
+        max_history_commits=20_000,
         max_ai_findings=200,
         max_ai_tokens=2_000_000,
         ai_model_profile="best",

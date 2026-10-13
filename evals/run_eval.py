@@ -19,19 +19,26 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.scanners.base import IgnoreRules  # noqa: E402
+from app.scanners.history import GitHistorySecretsScanner  # noqa: E402
 from app.scanners.normalize import CanonicalFinding, normalize  # noqa: E402
 from app.scanners.python.sast import SASTScanner  # noqa: E402
 from app.scanners.python.secrets import SecretsScanner  # noqa: E402
 from evals.metrics import CaseResult, aggregate, score_case  # noqa: E402
 
 CORPUS = Path(__file__).parent / "corpus"
+# Git-history cases. A repository cannot be committed inside this one, so each
+# case is a list of commits that is replayed into a temporary repository.
+HISTORY_CORPUS = Path(__file__).parent / "history"
 BASELINE = Path(__file__).parent / "baseline.json"
 
 # The dependency scanner is excluded by default: it queries OSV over the
@@ -40,14 +47,44 @@ BASELINE = Path(__file__).parent / "baseline.json"
 SCANNERS = (SecretsScanner, SASTScanner)
 
 
-def scan_dir(path: Path) -> list[CanonicalFinding]:
+def scan_dir(path: Path, *, history: bool = False) -> list[CanonicalFinding]:
     # One set of ignore rules shared by every scanner, exactly as the worker
     # builds them — so the harness measures the pipeline the product runs.
     ignore = IgnoreRules.for_repo(path)
     raw: list[Any] = []
     for scanner_cls in SCANNERS:
         raw.extend(scanner_cls(path, ignore=ignore).scan())
+    if history:
+        live = {f.extra["value_digest"] for f in raw if "value_digest" in f.extra}
+        raw.extend(GitHistorySecretsScanner(path, ignore=ignore, live_digests=live).scan())
     return normalize(raw)
+
+
+def build_history_repo(case: dict[str, Any], target: Path) -> None:
+    """Replay a history case's commits into an empty repository at `target`."""
+    env = {
+        **os.environ,
+        # Ignore the developer's own git config (signing, hooks, templates).
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "eval", "GIT_AUTHOR_EMAIL": "eval@example.com",
+        "GIT_COMMITTER_NAME": "eval", "GIT_COMMITTER_EMAIL": "eval@example.com",
+    }
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(target), *args], check=True, env=env, capture_output=True)
+
+    git("init", "-q")
+    for commit in case["commits"]:
+        for rel, content in commit["files"].items():
+            path = target / rel
+            if content is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+        git("add", "-A")
+        git("commit", "-q", "--allow-empty", "-m", commit["message"])
 
 
 def run_corpus() -> tuple[list[CaseResult], dict[str, Any]]:
@@ -59,6 +96,13 @@ def run_corpus() -> tuple[list[CaseResult], dict[str, Any]]:
             continue
         labels = json.loads(labels_file.read_text())
         results.append(score_case(case_dir.name, labels, scan_dir(case_dir)))
+    for case_file in sorted(HISTORY_CORPUS.glob("*.json")):
+        case = json.loads(case_file.read_text())
+        with tempfile.TemporaryDirectory(prefix="vemirix-eval-") as tmp:
+            repo = Path(tmp)
+            build_history_repo(case, repo)
+            findings = scan_dir(repo, history=True)
+        results.append(score_case(case.get("case", case_file.stem), case, findings))
     return results, aggregate(results)
 
 

@@ -15,6 +15,7 @@ FAKE_STRIPE_KEY can still hold a real one.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from pathlib import Path
@@ -75,13 +76,13 @@ def _cap_severity(severity: str, ceiling: str) -> str:
 _SECRET_PATTERNS: list[tuple[str, re.Pattern, str, int]] = [
     ("GitHub Personal Access Token", re.compile(r"\bghp_[A-Za-z0-9]{36}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("GitHub OAuth Token", re.compile(r"\bgho_[A-Za-z0-9]{36}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
-    ("GitHub App Token", re.compile(r"\b(ghs_|ghu_)[A-Za-z0-9]{36}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
+    ("GitHub App Token", re.compile(r"\bgh[su]_[A-Za-z0-9]{36}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("AWS Access Key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("AWS Secret Access Key", re.compile(r"(?i)aws.{0,20}secret.{0,20}['\"]([A-Za-z0-9/+]{40})['\"]"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("OpenAI API Key", re.compile(r"sk-[A-Za-z0-9]{20,}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("Anthropic API Key", re.compile(r"sk-ant-[A-Za-z0-9\-_]{20,}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("Google API Key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b"), "high", SPECIFICITY_NAMED_CREDENTIAL),
-    ("Stripe Secret Key", re.compile(r"sk_(live|test)_[0-9a-zA-Z]{24,}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
+    ("Stripe Secret Key", re.compile(r"sk_(?:live|test)_[0-9a-zA-Z]{24,}"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
     ("Slack Token", re.compile(r"xox[baprs]-[0-9a-zA-Z\-]{10,}"), "high", SPECIFICITY_NAMED_CREDENTIAL),
     # Anchored, or followed by a key body. `_SK_START = b"-----BEGIN OPENSSH
     # PRIVATE KEY-----"` is how every library that *parses* PEM declares the
@@ -354,22 +355,29 @@ def _is_generated(path: Path) -> bool:
     return name in _GENERATED_FILENAMES or name.endswith(_GENERATED_SUFFIXES)
 
 
+def value_digest(value: str) -> str:
+    """Stable, non-reversible identity for a credential value."""
+    return hashlib.sha256(value.encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+
+def should_scan_path(path: Path) -> bool:
+    """True for file types where credentials are looked for."""
+    name = path.name
+    return (
+        path.suffix.lower() in _SCAN_EXTENSIONS
+        or name in _SCAN_FILENAMES
+        or name.lower().startswith(".env")
+    )
+
+
 class SecretsScanner(ScannerBase):
     name = "secrets"
-
-    def _should_scan(self, path: Path) -> bool:
-        name = path.name
-        return (
-            path.suffix.lower() in _SCAN_EXTENSIONS
-            or name in _SCAN_FILENAMES
-            or name.lower().startswith(".env")
-        )
 
     def scan(self) -> list[RawFinding]:
         findings: list[RawFinding] = []
 
         for path in self.repo_path.rglob("*"):
-            if not path.is_file() or not self._should_scan(path):
+            if not path.is_file() or not should_scan_path(path):
                 continue
             if self._is_ignored(path):
                 continue
@@ -382,11 +390,11 @@ class SecretsScanner(ScannerBase):
 
             use_entropy = not _is_generated(path)
             for lineno, line in enumerate(lines, start=1):
-                findings.extend(self._scan_line(line, lineno, rel, use_entropy=use_entropy))
+                findings.extend(self.scan_line(line, lineno, rel, use_entropy=use_entropy))
 
         return findings
 
-    def _scan_line(
+    def scan_line(
         self, line: str, lineno: int, rel: str, *, use_entropy: bool = True
     ) -> list[RawFinding]:
         out: list[RawFinding] = []
@@ -511,5 +519,8 @@ class SecretsScanner(ScannerBase):
             evidence=_mask(line, value),
             remediation=remediation,
             specificity=specificity,
-            extra={"confidence": confidence},
+            # A digest, never the value: lets the history scanner tell whether
+            # a credential it found in an old commit is still in the tree,
+            # without carrying the credential itself any further.
+            extra={"confidence": confidence, "value_digest": value_digest(value)},
         )

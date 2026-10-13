@@ -90,6 +90,10 @@ class RawFinding:
     cve_id: str | None = None
     cvss_score: float | None = None
 
+    # The commit a finding was read from, for findings that exist only in git
+    # history. None for everything found in the current checkout.
+    commit_sha: str | None = None
+
     # How precisely this detector identified the issue. See the SPECIFICITY_*
     # constants above; normalization keeps the highest per (file, line).
     specificity: int = SPECIFICITY_ENTROPY
@@ -107,7 +111,10 @@ class RawFinding:
             self.title,
             self.file_path or "",
             str(self.line_start or ""),
-        ])
+        ]
+        # Appended only when present, so fingerprints of checkout findings are
+        # unchanged and keep matching across scans.
+        + ([self.commit_sha] if self.commit_sha else []))
         return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 

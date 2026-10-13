@@ -1,0 +1,43 @@
+{
+  "case": "history_removed",
+  "description": "Credentials that were committed and later removed, moved or rotated. Removed ones are only visible in git history and must be reported from there, once each; ones still in the code must be reported once, where they are now.",
+  "commits": [
+    {"message": "Initial service skeleton", "files": {
+      "app/config.py": "\"\"\"Service configuration.\"\"\"\nimport os\n\nDEBUG = False\n",
+      "README.md": "# billing\n"
+    }},
+    {"message": "Wire up AWS and Stripe", "files": {
+      "app/config.py": "\"\"\"Service configuration.\"\"\"\nimport os\n\nDEBUG = False\nAWS_ACCESS_KEY_ID = \"AKIA5RJ2WQ7ZKXBN3TMD\"\nSTRIPE_SECRET_KEY = \"sk_live_9Kq3ZmT7wR2bXvN8sL5cH1dG\"\n"
+    }},
+    {"message": "Add local env for the team", "files": {
+      ".env": "DATABASE_URL=postgres://billing@db/billing\nSLACK_BOT_TOKEN=xoxb-2648392016-4820196573-Qw7eRt9YuI3oP5aSdF1gHj2K\n",
+      "scripts/deploy.sh": "#!/bin/sh\nset -e\nexport GITHUB_TOKEN='ghp_7Bn2QwE9rT4yU6iO1pA3sD5fG8hJ0kL2zX4c'\n./release\n"
+    }},
+    {"message": "Oops: never commit .env", "files": {
+      ".env": null
+    }},
+    {"message": "Read credentials from the environment", "files": {
+      "app/config.py": "\"\"\"Service configuration.\"\"\"\nimport os\n\nDEBUG = False\nAWS_ACCESS_KEY_ID = os.environ[\"AWS_ACCESS_KEY_ID\"]\nSTRIPE_SECRET_KEY = \"sk_live_4Hd8PqW2mZ6tY1xR7cV3nB5k\"\n"
+    }},
+    {"message": "Move deploy token into settings", "files": {
+      "scripts/deploy.sh": "#!/bin/sh\nset -e\n./release\n",
+      "app/settings.py": "\"\"\"Deploy settings.\"\"\"\n\nGITHUB_TOKEN = \"ghp_7Bn2QwE9rT4yU6iO1pA3sD5fG8hJ0kL2zX4c\"\n"
+    }}
+  ],
+  "expected": [
+    {"id": "hist-aws-key", "file": "app/config.py", "line": 5, "match": "in git history", "category": "secrets", "severity": "critical",
+     "note": "AWS key replaced by an environment read. Gone from the code, still in commit 2."},
+    {"id": "hist-stripe-old", "file": "app/config.py", "line": 6, "match": "in git history", "category": "secrets", "severity": "critical",
+     "note": "Stripe key rotated in place. The old one is only in history and is a separate credential to revoke."},
+    {"id": "stripe-current", "file": "app/config.py", "line": 6, "match": "detected", "category": "secrets", "severity": "critical",
+     "note": "The rotated-in Stripe key, still hardcoded. Reported by the checkout scan."},
+    {"id": "hist-env-slack", "file": ".env", "line": 2, "match": "in git history", "category": "secrets", "severity": "high",
+     "note": "Slack bot token in a .env that was committed and then deleted."},
+    {"id": "gh-token-moved", "file": "app/settings.py", "line": 3, "match": "detected", "category": "secrets", "severity": "critical",
+     "note": "Token moved from deploy.sh to settings.py. Still live: report it once, where it is now."}
+  ],
+  "traps": [
+    {"id": "gh-token-old-location", "file": "scripts/deploy.sh", "line": 3,
+     "note": "Same token as settings.py. Reporting it again from history would be a duplicate of a live finding."}
+  ]
+}

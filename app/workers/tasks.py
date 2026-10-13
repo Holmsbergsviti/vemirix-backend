@@ -18,6 +18,7 @@ from sqlalchemy.orm import selectinload
 from app.ai.engine import AIEngine
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.plans import get_budget
 from app.db.base import new_uuid
 from app.db.session import AsyncSessionLocal
 from app.models.finding import Finding
@@ -25,6 +26,7 @@ from app.models.repo import Repo
 from app.models.scan_job import ScanJob, ScanStatus
 from app.models.user import GitHubIdentity
 from app.scanners.base import IgnoreRules
+from app.scanners.history import GitHistorySecretsScanner
 from app.scanners.normalize import CanonicalFinding, normalize
 from app.scanners.python.deps import DepsScanner
 from app.scanners.python.sast import SASTScanner
@@ -36,13 +38,20 @@ from app.services.storage_service import is_s3_backend, upload_pdf
 logger = get_logger(__name__)
 
 
-async def _clone_repo(clone_url: str, target_dir: Path, commit_hash: str | None = None) -> str:
-    """Clone the repo and return the HEAD commit hash."""
+async def _clone_repo(clone_url: str, target_dir: Path, depth: int = 1) -> str:
+    """
+    Clone the repo and return the HEAD commit hash.
+
+    `depth` is how many commits of history to fetch: the git-history secrets
+    scan reads exactly that window, so the plan's history budget is also what
+    bounds clone bandwidth and disk.
+    """
     import asyncio
     import subprocess
 
     proc = await asyncio.create_subprocess_exec(
-        "git", "clone", "--depth=1", clone_url, str(target_dir),
+        "git", "clone", f"--depth={max(depth, 1)}", "--single-branch", "--no-tags",
+        clone_url, str(target_dir),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     _, stderr = await proc.communicate()
@@ -157,9 +166,12 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             gh = GitHubService()
             clone_url = await gh.get_clone_url(access_token, repo.owner, repo.name)
 
+            # Workspace.plan does not exist yet; see create_scan_job.
+            budget = get_budget(settings.default_plan)
+
             # Clone to sandbox
             clone_dir = Path(tempfile.mkdtemp(prefix="vemirix-", dir=settings.clone_base_dir))
-            commit_hash = await _clone_repo(clone_url, clone_dir)
+            commit_hash = await _clone_repo(clone_url, clone_dir, depth=budget.max_history_commits)
             job.commit_hash = commit_hash
             await db.commit()
             logger.info("Repo cloned", job_id=scan_job_id, commit=commit_hash)
@@ -176,6 +188,24 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                     logger.info("Scanner complete", scanner=scanner_cls.name, count=len(raw_findings))
                 except Exception as e:
                     logger.warning("Scanner failed", scanner=scanner_cls.name, error=str(e))
+
+            # Credentials removed from the code but still in old commits. The
+            # tree scan's results say which values are still present, so those
+            # are reported once, where they are now, not again from history.
+            try:
+                live = {
+                    f.extra["value_digest"] for f in raw_findings if "value_digest" in f.extra
+                }
+                history = GitHistorySecretsScanner(
+                    clone_dir, ignore=ignore,
+                    max_commits=budget.max_history_commits,
+                    timeout_seconds=budget.max_scanner_seconds,
+                    live_digests=live,
+                )
+                raw_findings.extend(history.scan())
+                logger.info("Scanner complete", scanner=history.name, count=len(raw_findings))
+            except Exception as e:
+                logger.warning("Scanner failed", scanner="secrets_history", error=str(e))
 
             # The running deployment, if this repository has one and the
             # hostname is still verified. Re-checked here rather than trusted
@@ -209,6 +239,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                     cve_id=cf.cve_id,
                     cvss_score=cf.cvss_score,
                     fingerprint=cf.fingerprint,
+                    commit_sha=cf.commit_sha,
                     ai_explanation=expl.why_it_matters if expl else None,
                     ai_fix_step=expl.developer_context if expl else None,
                 )

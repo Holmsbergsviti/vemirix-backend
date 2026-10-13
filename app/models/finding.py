@@ -68,6 +68,10 @@ class Finding(Base, TimestampMixin):
     line_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
     line_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # Set when the finding exists only in git history: the commit it was read
+    # from. Null for findings in the scanned checkout.
+    commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
     # Evidence (always masked for secrets)
     evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
 

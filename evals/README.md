@@ -24,19 +24,26 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 13.10.2026 against `evals/corpus` (15 cases, 87 labelled issues),
-secrets + SAST scanners.
+Recorded 13.10.2026 against `evals/corpus` and `evals/history` (17 cases, 92
+labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
-| **Precision** | **94.1%** | |
-| **Recall** | **92.0%** | 80 of 87 real issues found. |
-| F1 | 93.0% | |
+| **Precision** | **94.4%** | |
+| **Recall** | **92.4%** | 85 of 92 real issues found. |
+| F1 | 93.4% | |
 | Reports per issue | 1.06 | |
-| True positives | 80 | |
+| True positives | 85 | |
 | False negatives | 7 | |
 | False positives | 5 | |
 | Duplicates | 0 | |
+
+The small rise is the two git-history cases, which score 100% and were written
+with the scanner, so they are regression guards like the `sast_<lang>` cases
+below. Without history scanning, `history_removed` misses 3 of its 5.
+
+The baseline before them (13.10.2026, 15 cases, 87 issues) read 94.1% precision
+and 92.0% recall.
 
 **Read the jump with care.** It comes from six new cases (`sast_js`, `sast_go`,
 `sast_java`, `sast_ruby`, `sast_php`, `sast_csharp`) added with static analysis
@@ -186,6 +193,15 @@ Each case is a small repository with a `labels.json` beside it.
 | `secrets_infra` | Credentials in Compose, Django settings, connection URLs, `.npmrc`, `.tfvars` and shell scripts, plus look-alike traps. |
 | `sast_web` | A Flask service with deserialisation, SQL, SSRF, path traversal and JWT flaws, plus safe look-alikes. |
 | `sast_js`, `sast_go`, `sast_java`, `sast_ruby`, `sast_php`, `sast_csharp` | One small service per language: injection, SSRF, traversal, XSS, redirects, deserialization, TLS and crypto flaws, each beside its safe form, plus a test file that must stay quiet. Written with the rules; regression guards. |
+| `history_removed` (in `evals/history/`) | Credentials removed, moved and rotated across commits. Removed ones must come from git history once each; ones still in the code must not be reported again from history. |
+| `history_traps` (in `evals/history/`) | Documented example keys, test fixtures, a random-looking salt and vendored code, all later deleted. History must stay quiet about them. |
+
+A git repository cannot be committed inside this one, so history cases are a
+JSON file with a `commits` list (each a message and a map of path to content,
+`null` to delete) next to the usual `expected` and `traps`. The harness replays
+the commits into a temporary repository, then runs the checkout scanners and the
+history scanner together, the way the worker does. Lines in a history label are
+the line in the commit that added the credential.
 
 The trap cases matter more than the true-positive cases. Any scanner can find a
 hardcoded key; what decides whether a team keeps the tool switched on is whether

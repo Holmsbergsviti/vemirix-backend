@@ -450,7 +450,7 @@
       <td style="color:var(--white)">{{ f.title }}</td>
       <td style="color:var(--muted)">{{ f.category }}</td>
       <td class="file-ref">
-        {{ f.file_path or '—' }}{% if f.line_start %}:{{ f.line_start }}{% endif %}
+        {{ f.file_path or '—' }}{% if f.line_start %}:{{ f.line_start }}{% endif %}{% if f.commit_sha %} @ {{ f.commit_sha[:12] }}{% endif %}
       </td>
     </tr>
     {% endfor %}
@@ -476,6 +476,7 @@
   {% if f.file_path %}
   <div class="finding-location">
     📄 {{ f.file_path }}{% if f.line_start %} · line {{ f.line_start }}{% if f.line_end and f.line_end != f.line_start %}–{{ f.line_end }}{% endif %}{% endif %}
+    {% if f.commit_sha %}&nbsp;·&nbsp; git history, commit {{ f.commit_sha[:12] }}{% endif %}
     &nbsp;·&nbsp; Category: {{ f.category }}
     &nbsp;·&nbsp; Confidence: {{ (f.confidence * 100)|int }}%
   </div>

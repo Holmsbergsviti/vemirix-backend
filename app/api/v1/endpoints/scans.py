@@ -62,6 +62,8 @@ class FindingOut(BaseModel):
     ai_explanation: str | None
     ai_fix_step: str | None
     fingerprint: str
+    # Set only for findings that exist in git history but not in the checkout.
+    commit_sha: str | None = None
 
 
 def _job_out(j) -> ScanJobOut:
@@ -107,6 +109,7 @@ async def get_findings(scan_id: str, current_user: CurrentUser, db: DBDep):
             line_start=f.line_start, line_end=f.line_end, evidence=f.evidence,
             remediation=f.remediation, cve_id=f.cve_id, cvss_score=f.cvss_score,
             ai_explanation=f.ai_explanation, ai_fix_step=f.ai_fix_step, fingerprint=f.fingerprint,
+            commit_sha=f.commit_sha,
         )
         for f in findings
     ]

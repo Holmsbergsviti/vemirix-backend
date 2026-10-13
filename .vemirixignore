@@ -7,3 +7,4 @@
 # code. Without this, Vemirix scans its own test fixtures and scores this
 # repository 100/CRITICAL on findings that are all intentional.
 /evals/corpus/
+/evals/history/

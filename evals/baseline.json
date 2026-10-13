@@ -1,14 +1,14 @@
 {
   "summary": {
-    "true_positives": 80,
+    "true_positives": 85,
     "false_negatives": 7,
     "false_positives": 5,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 85,
-    "precision": 0.9412,
-    "recall": 0.9195,
-    "f1": 0.9302,
+    "reported_total": 90,
+    "precision": 0.9444,
+    "recall": 0.9239,
+    "f1": 0.9341,
     "reports_per_issue": 1.06,
     "severity_mismatches": [
       {
@@ -290,6 +290,26 @@
     },
     {
       "case": "secrets_traps",
+      "reported_total": 0,
+      "expected_total": 0,
+      "true_positives": 0,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "history_removed",
+      "reported_total": 5,
+      "expected_total": 5,
+      "true_positives": 5,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "history_traps",
       "reported_total": 0,
       "expected_total": 0,
       "true_positives": 0,
