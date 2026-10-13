@@ -1,5 +1,9 @@
 """
-Python static security analyzer (SAST).
+Static security analyzer (SAST).
+
+Python goes through Bandit; JavaScript/TypeScript, Go, Java, Ruby, PHP and C#
+through the rule-based scanner in app.scanners.polyglot. Languages neither
+reads are reported as a coverage gap rather than silently skipped.
 
 Purpose:
 - Finds insecure coding patterns (dangerous functions, weak configs, risky flows).
@@ -19,6 +23,7 @@ import json
 import subprocess
 
 from app.scanners.base import RawFinding, ScannerBase
+from app.scanners.polyglot import SUPPORTED_LANGUAGES, PolyglotSASTScanner
 
 # Bandit severity/confidence → canonical mapping
 _SEV_MAP = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
@@ -86,21 +91,26 @@ _BASE_EXCLUDES = (
 )
 
 
-# Source extensions this scanner cannot analyse, and what to call them. Secrets
-# and dependency scanning cover these languages; static analysis does not, and a
-# report that simply omits them looks like a clean bill of health for code that
-# was never read.
+# Source extensions no static analyser here reads, and what to call them.
+# Secrets and dependency scanning cover these languages; static analysis does
+# not, and a report that simply omits them looks like a clean bill of health
+# for code that was never read. Python is Bandit's; JavaScript/TypeScript, Go,
+# Java, Ruby, PHP and C# are the polyglot scanner's.
 _UNANALYSED_LANGUAGES: dict[str, str] = {
-    ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript",
-    ".ts": "TypeScript", ".tsx": "TypeScript",
-    ".go": "Go", ".rb": "Ruby", ".php": "PHP", ".rs": "Rust",
-    ".java": "Java", ".kt": "Kotlin", ".cs": "C#", ".swift": "Swift",
-    ".c": "C", ".cc": "C++", ".cpp": "C++", ".m": "Objective-C",
+    ".rs": "Rust", ".kt": "Kotlin", ".kts": "Kotlin", ".scala": "Scala",
+    ".swift": "Swift", ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++",
+    ".hpp": "C++", ".m": "Objective-C", ".mm": "Objective-C",
+    ".ex": "Elixir", ".exs": "Elixir", ".dart": "Dart",
 }
 
 # Below this many files a language is incidental -- a build script, a stray
 # helper -- and saying so would be noise rather than information.
 _COVERAGE_THRESHOLD = 5
+
+
+def _analysed_languages() -> str:
+    names = ["Python", *SUPPORTED_LANGUAGES.values()]
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 class SASTScanner(ScannerBase):
@@ -140,7 +150,8 @@ class SASTScanner(ScannerBase):
             description=(
                 "Vemirix checked this repository for leaked credentials and vulnerable "
                 "dependencies in every language it contains. Static analysis of the code "
-                f"itself currently supports Python only, so the following was not read:\n\n"
+                f"itself currently supports {_analysed_languages()}, so the following "
+                "was not read:\n\n"
                 f"{listed}.\n\n"
                 "This is stated rather than left out because an absence of findings for "
                 "a language reads as an absence of problems, and here it means the code "
@@ -149,7 +160,8 @@ class SASTScanner(ScannerBase):
             file_path=None,
             remediation=(
                 "Nothing to fix. Static analysis for these languages is on the roadmap; "
-                "until then, treat this repository's code-level results as Python-only."
+                "until then, treat this repository's code-level results as covering only "
+                "the languages above."
             ),
             extra={"confidence": "high"},
         )
@@ -163,6 +175,7 @@ class SASTScanner(ScannerBase):
 
     def scan(self) -> list[RawFinding]:
         findings = self._scan_bandit()
+        findings.extend(PolyglotSASTScanner(self.repo_path, ignore=self.ignore).scan())
         gap = self._coverage_gap()
         if gap:
             findings.append(gap)

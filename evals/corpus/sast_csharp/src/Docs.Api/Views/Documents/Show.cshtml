@@ -1,0 +1,4 @@
+@model Docs.Api.Models.Document
+<h1>@Model.Title</h1>
+<div>@Html.Raw(Context.Request.Query["highlight"])</div>
+<div>@Html.Raw(Model.RenderedBody)</div>

@@ -1,0 +1,27 @@
+{
+  "case": "sast_php",
+  "description": "A plain-PHP front controller and helpers: interpolated PDO SQL, shell_exec with a form value, readfile and file_get_contents on request input, include of a request-chosen template, unserialize of a cookie, echo of a GET param, an open redirect, md5 passwords, mt_rand tokens and curl with peer verification off. Traps are the prepared statement, an (int) cast, escapeshellarg with basename, htmlspecialchars, password_hash and md5 for an ETag. Written alongside the rules: a regression guard, not an accuracy measure.",
+  "expected": [
+    {"id": "php-sql-interpolation", "file": "public/documents.php", "line": 12, "category": "sast", "severity": "high", "note": "GET param interpolated into a PDO query."},
+    {"id": "php-shell-exec", "file": "public/documents.php", "line": 30, "category": "sast", "severity": "critical", "note": "POST field in a shell command: RCE."},
+    {"id": "php-readfile-traversal", "file": "public/documents.php", "line": 39, "category": "sast", "severity": "high", "note": "readfile of an unsanitised name."},
+    {"id": "php-ssrf-file-get-contents", "file": "public/documents.php", "line": 44, "category": "sast", "severity": "high", "note": "file_get_contents on a customer URL: SSRF, and file:// reads local files."},
+    {"id": "php-lfi", "file": "public/documents.php", "line": 48, "category": "sast", "severity": "critical", "note": "Request picks which file runs as PHP."},
+    {"id": "php-unserialize-cookie", "file": "public/documents.php", "line": 52, "category": "sast", "severity": "critical", "note": "Object injection from a cookie."},
+    {"id": "php-reflected-xss", "file": "public/documents.php", "line": 56, "category": "sast", "severity": "high", "note": "GET param echoed unescaped."},
+    {"id": "php-open-redirect", "file": "public/documents.php", "line": 64, "category": "sast", "severity": "medium", "note": "Redirect target from the query string."},
+    {"id": "php-md5-password", "file": "src/Account.php", "line": 7, "category": "sast", "severity": "high", "note": "Unsalted MD5 password hash."},
+    {"id": "php-weak-token", "file": "src/Account.php", "line": 22, "category": "sast", "severity": "medium", "note": "Reset token from uniqid and mt_rand."},
+    {"id": "php-curl-verify-off", "file": "src/Account.php", "line": 29, "category": "configuration", "severity": "high", "note": "Billing call without certificate verification."}
+  ],
+  "traps": [
+    {"id": "php-require-autoload", "file": "public/documents.php", "line": 2, "note": "Constant include path."},
+    {"id": "php-prepared", "file": "public/documents.php", "line": 17, "note": "Prepared statement with a bound value."},
+    {"id": "php-int-cast", "file": "public/documents.php", "line": 24, "note": "Concatenated value is an (int)-cast number."},
+    {"id": "php-escapeshellarg", "file": "public/documents.php", "line": 35, "note": "escapeshellarg over a basename()'d name."},
+    {"id": "php-escaped-echo", "file": "public/documents.php", "line": 60, "note": "Escaped on output."},
+    {"id": "php-password-hash", "file": "src/Account.php", "line": 12, "note": "The correct API."},
+    {"id": "php-md5-etag", "file": "src/Account.php", "line": 17, "note": "MD5 for an ETag is not a security use."},
+    {"id": "php-test", "file": "tests/DocumentsTest.php", "note": "shell_exec in a PHPUnit tearDown; test code does not ship."}
+  ]
+}

@@ -24,19 +24,41 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 13.10.2026 against `evals/corpus` (9 cases, 28 labelled issues),
+Recorded 13.10.2026 against `evals/corpus` (15 cases, 87 labelled issues),
 secrets + SAST scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
-| **Precision** | **80.8%** | About one report in five is noise. |
-| **Recall** | **75.0%** | 21 of 28 real issues found. |
-| F1 | 77.8% | |
-| Reports per issue | 1.24 | |
-| True positives | 21 | |
+| **Precision** | **94.1%** | |
+| **Recall** | **92.0%** | 80 of 87 real issues found. |
+| F1 | 93.0% | |
+| Reports per issue | 1.06 | |
+| True positives | 80 | |
 | False negatives | 7 | |
 | False positives | 5 | |
 | Duplicates | 0 | |
+
+**Read the jump with care.** It comes from six new cases (`sast_js`, `sast_go`,
+`sast_java`, `sast_ruby`, `sast_php`, `sast_csharp`) added with static analysis
+for those languages, and they score 100%. They were written alongside the rules,
+which is exactly the condition this file warns about below: they pin behaviour
+and catch regressions, they do not measure accuracy on code nobody tuned for.
+The Python and secrets numbers underneath are unchanged — the same 7 misses and
+5 false positives are still the work list.
+
+The outside check for the new rules was a run over real repositories, recorded
+in `docs/scanning.md` under *Static analysis outside Python*. Sampling those
+results drove most of the precision work in the rules; a labelled case built
+from one of those repositories, pinned to a commit, is the next step.
+
+Severity disagreements the new cases surface, left as they are on purpose:
+`BinaryFormatter` and Go's `ParseUnverified` are rated high where the label says
+critical, because whether the payload is the request body or the token is
+trusted for identity is decided on another line; `permit!` is medium where the
+label says high.
+
+The previous baseline (13.10.2026, 9 cases, 28 issues) read 80.8% precision and
+75.0% recall.
 
 The previous baseline read 100% on every metric. That was not a finished
 scanner; it was a corpus of 15 issues that the signal-quality work had been
@@ -163,6 +185,7 @@ Each case is a small repository with a `labels.json` beside it.
 | `entropy_traps` | Identifiers and digests that are high-entropy but not secret. |
 | `secrets_infra` | Credentials in Compose, Django settings, connection URLs, `.npmrc`, `.tfvars` and shell scripts, plus look-alike traps. |
 | `sast_web` | A Flask service with deserialisation, SQL, SSRF, path traversal and JWT flaws, plus safe look-alikes. |
+| `sast_js`, `sast_go`, `sast_java`, `sast_ruby`, `sast_php`, `sast_csharp` | One small service per language: injection, SSRF, traversal, XSS, redirects, deserialization, TLS and crypto flaws, each beside its safe form, plus a test file that must stay quiet. Written with the rules; regression guards. |
 
 The trap cases matter more than the true-positive cases. Any scanner can find a
 hardcoded key; what decides whether a team keeps the tool switched on is whether
