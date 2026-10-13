@@ -1,16 +1,29 @@
 {
   "summary": {
-    "true_positives": 15,
-    "false_negatives": 0,
-    "false_positives": 0,
+    "true_positives": 21,
+    "false_negatives": 7,
+    "false_positives": 5,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 15,
-    "precision": 1.0,
-    "recall": 1.0,
-    "f1": 1.0,
-    "reports_per_issue": 1.0,
-    "severity_mismatches": []
+    "reported_total": 26,
+    "precision": 0.8077,
+    "recall": 0.75,
+    "f1": 0.7778,
+    "reports_per_issue": 1.24,
+    "severity_mismatches": [
+      {
+        "label_id": "yaml-load-untrusted",
+        "expected": "high",
+        "reported": "medium",
+        "delta": -1
+      },
+      {
+        "label_id": "pickle-loads-untrusted",
+        "expected": "critical",
+        "reported": "medium",
+        "delta": -2
+      }
+    ]
   },
   "cases": [
     {
@@ -44,11 +57,135 @@
       "unlabelled": []
     },
     {
+      "case": "sast_web",
+      "reported_total": 9,
+      "expected_total": 7,
+      "true_positives": 4,
+      "false_negatives": [
+        {
+          "id": "ssrf-preview",
+          "file": "app/views.py",
+          "line": 39,
+          "category": "sast",
+          "severity": "high",
+          "note": "Server-side request forgery: fetches any customer-supplied URL from inside the VPC, including cloud metadata endpoints. No Bandit rule exists for it."
+        },
+        {
+          "id": "path-traversal-download",
+          "file": "app/views.py",
+          "line": 45,
+          "category": "sast",
+          "severity": "high",
+          "note": "os.path.join with a customer-supplied name: ../../etc/passwd, or an absolute path that discards UPLOAD_DIR entirely. No Bandit rule exists for it."
+        },
+        {
+          "id": "jwt-signature-not-verified",
+          "file": "app/views.py",
+          "line": 50,
+          "category": "sast",
+          "severity": "critical",
+          "note": "JWT decoded with verify_signature disabled, then trusted for identity. Anyone can mint a token for any user. No Bandit rule exists for it."
+        }
+      ],
+      "false_positives": [
+        {
+          "trap_id": "import-pickle",
+          "title": "blacklist (B403)",
+          "scanner": "sast",
+          "severity": "low",
+          "file": "app/views.py",
+          "line": 4,
+          "why_wrong": "Importing pickle is not a finding; the loads call on line 24 is. Same reasoning that put B404 (import subprocess) on the skip list. Reporting both counts one issue twice."
+        },
+        {
+          "trap_id": "import-xml",
+          "title": "blacklist (B405)",
+          "scanner": "sast",
+          "severity": "low",
+          "file": "app/safe.py",
+          "line": 4,
+          "why_wrong": "Importing ElementTree is not a finding."
+        },
+        {
+          "trap_id": "random-for-cosmetics",
+          "title": "blacklist (B311)",
+          "scanner": "sast",
+          "severity": "low",
+          "file": "app/safe.py",
+          "line": 13,
+          "why_wrong": "random.choice picking an avatar colour. B311 cannot tell a cosmetic choice from a token; nothing here needs a CSPRNG."
+        },
+        {
+          "trap_id": "xml-parse-own-config",
+          "title": "blacklist (B314)",
+          "scanner": "sast",
+          "severity": "medium",
+          "file": "app/safe.py",
+          "line": 27,
+          "why_wrong": "Parses the service's own config file, baked into the image. No attacker controls the input, so XXE does not apply."
+        },
+        {
+          "trap_id": "container-bind-all",
+          "title": "hardcoded_bind_all_interfaces (B104)",
+          "scanner": "sast",
+          "severity": "medium",
+          "file": "app/server.py",
+          "line": 8,
+          "why_wrong": "A container has to bind 0.0.0.0 to receive traffic; the network boundary belongs to the orchestrator. B104 here is noise in every containerised service."
+        }
+      ],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
       "case": "secrets_go",
       "reported_total": 2,
       "expected_total": 2,
       "true_positives": 2,
       "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "secrets_infra",
+      "reported_total": 2,
+      "expected_total": 6,
+      "true_positives": 2,
+      "false_negatives": [
+        {
+          "id": "compose-postgres-password",
+          "file": "docker-compose.prod.yml",
+          "line": 6,
+          "category": "secrets",
+          "severity": "high",
+          "note": "Production database password as a plain YAML value. Compose files are the most common place a database password is committed, and YAML values are usually unquoted."
+        },
+        {
+          "id": "django-secret-key",
+          "file": "config/settings.py",
+          "line": 4,
+          "category": "secrets",
+          "severity": "high",
+          "note": "Django SECRET_KEY. Whoever has it can forge session cookies and password-reset tokens. The django-insecure- prefix is what startproject generates; it does not make a committed key any less live."
+        },
+        {
+          "id": "postgres-url-password",
+          "file": "app/db.py",
+          "line": 4,
+          "category": "secrets",
+          "severity": "high",
+          "note": "Password embedded in a postgresql:// connection URL. No keyword sits next to it, so only the URL's own structure gives it away."
+        },
+        {
+          "id": "npm-auth-token",
+          "file": ".npmrc",
+          "line": 2,
+          "category": "secrets",
+          "severity": "critical",
+          "note": "npm automation token (npm_ prefix) in .npmrc. Publishes packages as the org: a supply-chain compromise, not just a data leak."
+        }
+      ],
       "false_positives": [],
       "duplicates": [],
       "unlabelled": []
