@@ -116,8 +116,10 @@ Small, high-leverage improvements on the existing base.
       budget so history depth is a plan lever rather than an unbounded cost.
       Arguably the highest-value scanner work outstanding — it is the thing a
       paying user cannot easily do for themselves.
-- [ ] **Pin this repository's own dependencies.** 34 are declared as `>=` with
-      no lockfile, so none of them are checked. Commit a lockfile.
+- [x] **Pin this repository's own dependencies** (13.10.2026) — `requirements.txt`
+      and `requirements-dev.txt` are hash-locked with `uv pip compile` and are what
+      the image and CI install. Vemirix's own deps scanner reads them, so all 109
+      resolved packages are now checked. Regenerate with `make lock`.
 - [ ] **Activate the AI layer in prod** — provider keys + prompt tuning; cache explanations by fingerprint.
 - [ ] **Report delivery** — finish S3/R2 wiring; signed, expiring download links.
 - [ ] **Security hardening** (from `SECURITY.md`): ~~encrypt GitHub tokens at rest~~ (done 21.09.2026 — Fernet keyring, `app/core/crypto.py`; KMS-backed envelope encryption remains the upgrade path), JWT revocation list on logout, per-endpoint rate limiting.

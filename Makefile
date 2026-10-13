@@ -4,7 +4,7 @@
 # - One-command workflows (run, test, lint, format, migrate, seed).
 # - Keeps commands consistent and easy to remember.
 
-.PHONY: run worker test lint format migrate migrate-auto seed docker-build docker-up docker-down docker-logs install install-dev eval eval-check eval-json eval-baseline
+.PHONY: run worker test lint format migrate migrate-auto seed docker-build docker-up docker-down docker-logs install install-dev lock eval eval-check eval-json eval-baseline
 
 # ── Local dev ─────────────────────────────────────────────────────────────────
 
@@ -18,11 +18,19 @@ worker:
 
 # ── Dependencies ──────────────────────────────────────────────────────────────
 
+# Installs the exact versions in the lockfiles, not whatever is newest today.
 install:
-	pip install --upgrade pip && pip install -e "."
+	pip install --upgrade pip && pip install --require-hashes -r requirements.txt && pip install --no-deps -e .
 
 install-dev:
-	pip install --upgrade pip && pip install -e ".[dev]"
+	pip install --upgrade pip && pip install --require-hashes -r requirements-dev.txt && pip install --no-deps -e .
+
+# Re-resolve both lockfiles after changing dependencies in pyproject.toml.
+# Add --upgrade-package <name> to move one package, or --upgrade for all.
+# Needs uv (https://docs.astral.sh/uv/).
+lock:
+	uv pip compile pyproject.toml --universal --python-version 3.11 --generate-hashes -o requirements.txt $(ARGS)
+	uv pip compile pyproject.toml --extra dev --universal --python-version 3.11 --generate-hashes -o requirements-dev.txt $(ARGS)
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
 

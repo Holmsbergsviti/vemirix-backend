@@ -92,7 +92,7 @@ Docker.
 # 1. Clone and install
 git clone https://github.com/Holmsbergsviti/vemirix-backend.git
 cd vemirix-backend
-pip install -e ".[dev]"
+make install-dev        # exact versions from requirements-dev.txt
 
 # 2. Configure
 cp .env.example .env

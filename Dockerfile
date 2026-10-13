@@ -39,18 +39,24 @@ RUN groupadd --gid 1001 vemirix && \
 
 WORKDIR /app
 
-# ── Dependencies layer (cached unless pyproject.toml changes) ─────────────────
+# ── Dependencies layer (cached unless requirements.txt changes) ──────────────
+# Installs the exact, hash-checked versions in requirements.txt rather than
+# resolving pyproject.toml afresh, so two builds of the same commit get the
+# same packages. Regenerate the lock with `make lock`.
 FROM base AS deps
 
-COPY pyproject.toml ./
+COPY requirements.txt ./
 RUN pip install --upgrade pip --no-cache-dir && \
-    pip install --no-cache-dir -e "."
+    pip install --no-cache-dir --require-hashes -r requirements.txt
 
 # ── Final image ───────────────────────────────────────────────────────────────
 FROM deps AS final
 
 # Copy application source
 COPY --chown=vemirix:vemirix . .
+
+# The app itself; its dependencies are already installed from the lock.
+RUN pip install --no-cache-dir --no-deps -e .
 
 # Create clone sandbox dir with correct ownership
 RUN mkdir -p /tmp/vemirix-clones && chown vemirix:vemirix /tmp/vemirix-clones

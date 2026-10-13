@@ -100,7 +100,7 @@ Runs after scanning. Accepts a list of `CanonicalFinding` objects and returns `A
 
 **Providers:**
 - OpenAI (`gpt-4o`, `gpt-4o-mini`)
-- Anthropic (`claude-3-5-sonnet`, `claude-haiku`)
+- Anthropic (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`)
 - Configurable via `AI_DEFAULT_PROVIDER` + `AI_DEFAULT_MODEL_PROFILE`
 - Automatic fallback if primary provider fails
 
@@ -209,29 +209,24 @@ Environment variables override defaults. See `.env.example` for the full list.
 
 **Required services:** PostgreSQL 16, Redis 7.
 
-### Dependency resolution is not reproducible
+### Dependencies are locked
 
-The image installs with `pip install -e "."` straight from `pyproject.toml`,
-and `pyproject.toml` specifies lower bounds only. There is no lockfile, so two
-builds of the same commit, made on different days, can install different
-versions. The two Railway services build independently, so they also drift
-apart from each other.
+The image and CI install from `requirements.txt` / `requirements-dev.txt`,
+which `make lock` generates from `pyproject.toml` with `uv pip compile
+--universal --generate-hashes`. Every package is pinned to an exact version and
+its hashes, so a given commit installs the same dependency set on every build,
+and the API and worker services cannot drift apart.
 
-This has caused one production incident so far. SQLAlchemy 2.1 moved `greenlet`
-from an unconditional dependency to the `[asyncio]` extra. The API image had
-been built while 2.0 was current and kept running; the next worker build
-resolved 2.1, installed no `greenlet`, and crash-looped on
-`from sqlalchemy.ext.asyncio import ...` in `app/db/session.py`. No commit
-touched the worker. The failure arrived on its own, and it landed on the
-service with no healthcheck, so nothing rolled it back -- scans queued and
-never ran.
+This used to be resolved fresh from `pyproject.toml` lower bounds on each build,
+and that caused one production incident. SQLAlchemy 2.1 moved `greenlet` from an
+unconditional dependency to the `[asyncio]` extra. The API image had been built
+while 2.0 was current and kept running; the next worker build resolved 2.1,
+installed no `greenlet`, and crash-looped on `from sqlalchemy.ext.asyncio import
+...` in `app/db/session.py`. No commit touched the worker.
 
-Upper bounds have been added where a version is known to matter, but they are
-patches over the symptom. The fix is a lockfile built against `python:3.12-slim`
-(the image base), installed before the editable install, so that a given commit
-produces a byte-identical dependency set on every build. Until that exists,
-treat any deploy as capable of changing dependencies underneath the code, and
-redeploy the API and the worker together so the two services stay on one set.
+To change a dependency, edit `pyproject.toml` and run `make lock`. To take an
+upgrade, run `make lock ARGS="--upgrade-package <name>"` (or `ARGS=--upgrade`),
+and let CI and the eval gate prove the new set before it ships.
 
 ---
 
