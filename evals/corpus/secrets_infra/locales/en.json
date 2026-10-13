@@ -1,0 +1,8 @@
+{
+  "login": {
+    "title": "Sign in to Acme Billing",
+    "password": "Password must be at least 12 characters",
+    "token": "Your session has expired, please sign in again",
+    "secret": "Keep your recovery codes somewhere safe"
+  }
+}

@@ -29,6 +29,16 @@ _MODELS = {
     "best": settings.anthropic_model_best,
 }
 
+# Current Claude models think before answering, and thinking tokens count
+# against max_tokens. These tasks are short explanations and fix plans, so keep
+# thinking shallow or the budget is spent before any answer is written.
+_EFFORT = {"fast": "low", "balanced": "low", "best": "medium"}
+
+
+def _text_of(resp: anthropic_sdk.types.Message) -> str:
+    # The first block may be a thinking block, so content[0].text is not safe.
+    return "".join(b.text for b in resp.content if b.type == "text")
+
 
 class AnthropicProvider(LLMProvider):
     name = "anthropic"
@@ -47,14 +57,16 @@ class AnthropicProvider(LLMProvider):
         self, system: str, prompt: str, model_profile: str = "balanced", max_tokens: int = 1024
     ) -> tuple[str, int, int]:
         model = _MODELS.get(model_profile, _MODELS["balanced"])
+        effort = _EFFORT.get(model_profile, _EFFORT["balanced"])
         try:
             resp = await self._client.messages.create(
                 model=model,
                 system=system,
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=max_tokens,
+                output_config={"effort": effort},
             )
-            text = resp.content[0].text if resp.content else ""
+            text = _text_of(resp)
             return text, resp.usage.input_tokens, resp.usage.output_tokens
         except Exception as e:
             raise AIProviderError(f"Anthropic text generation failed: {e}") from e
@@ -73,6 +85,7 @@ class AnthropicProvider(LLMProvider):
         max_tokens: int = 2048,
     ) -> tuple[T, int, int]:
         model = _MODELS.get(model_profile, _MODELS["balanced"])
+        effort = _EFFORT.get(model_profile, _EFFORT["balanced"])
         schema_hint = json.dumps(schema.model_json_schema(), indent=2)
         full_system = (
             f"{system}\n\n"
@@ -86,8 +99,9 @@ class AnthropicProvider(LLMProvider):
                 system=full_system,
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=max_tokens,
+                output_config={"effort": effort},
             )
-            raw = resp.content[0].text if resp.content else "{}"
+            raw = _text_of(resp) or "{}"
             # Strip markdown fences if present
             if raw.startswith("```"):
                 raw = raw.split("```")[1]

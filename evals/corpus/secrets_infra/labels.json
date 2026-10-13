@@ -1,0 +1,26 @@
+{
+  "case": "secrets_infra",
+  "description": "Credentials where they actually leak in a deployed service: compose files, framework settings, connection strings, package-manager config, Terraform variables and deploy scripts. Every value is unquoted or embedded the way the tool that reads it expects, not the way a regex would like it. Two traps sit beside them.",
+  "expected": [
+    {"id": "compose-postgres-password", "file": "docker-compose.prod.yml", "line": 6, "category": "secrets", "severity": "high",
+     "note": "Production database password as a plain YAML value. Compose files are the most common place a database password is committed, and YAML values are usually unquoted."},
+    {"id": "django-secret-key", "file": "config/settings.py", "line": 4, "category": "secrets", "severity": "high",
+     "note": "Django SECRET_KEY. Whoever has it can forge session cookies and password-reset tokens. The django-insecure- prefix is what startproject generates; it does not make a committed key any less live."},
+    {"id": "postgres-url-password", "file": "app/db.py", "line": 4, "category": "secrets", "severity": "high",
+     "note": "Password embedded in a postgresql:// connection URL. No keyword sits next to it, so only the URL's own structure gives it away."},
+    {"id": "npm-auth-token", "file": ".npmrc", "line": 2, "category": "secrets", "severity": "critical",
+     "note": "npm automation token (npm_ prefix) in .npmrc. Publishes packages as the org: a supply-chain compromise, not just a data leak."},
+    {"id": "tfvars-db-password", "file": "deploy/prod.tfvars", "line": 3, "category": "secrets", "severity": "high",
+     "note": "Database password in a committed Terraform variables file."},
+    {"id": "release-script-github-pat", "file": "scripts/release.sh", "line": 5, "category": "secrets", "severity": "critical",
+     "note": "GitHub personal access token in a curl Authorization header."}
+  ],
+  "traps": [
+    {"id": "compose-env-interpolation", "file": "docker-compose.prod.yml", "line": 10,
+     "note": "${DB_PASSWORD} is Compose interpolation from the host environment. The quoted string is a variable reference, not a value."},
+    {"id": "settings-from-env", "file": "config/settings_env.py",
+     "note": "SECRET_KEY read from the environment, and a localhost fallback URL with no credentials. Correct usage."},
+    {"id": "i18n-password-strings", "file": "locales/en.json",
+     "note": "UI copy keyed by password/token/secret. A locale file maps field names to sentences; the name next to a string is not evidence of a credential."}
+  ]
+}

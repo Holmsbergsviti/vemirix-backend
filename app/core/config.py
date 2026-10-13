@@ -84,9 +84,9 @@ class Settings(BaseSettings):
     openai_model_best: str = "gpt-4o"
 
     anthropic_api_key: str = ""
-    anthropic_model_fast: str = "claude-haiku-3-5-20241022"
-    anthropic_model_balanced: str = "claude-3-5-sonnet-20241022"
-    anthropic_model_best: str = "claude-3-5-sonnet-20241022"
+    anthropic_model_fast: str = "claude-haiku-5-5"
+    anthropic_model_balanced: str = "claude-sonnet-5-5"
+    anthropic_model_best: str = "claude-opus-5-5"
 
     # ── Workers / Clone sandbox ────────────────────────────────────────────
     clone_base_dir: str = str(Path(tempfile.gettempdir()) / "vemirix-clones")

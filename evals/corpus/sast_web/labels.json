@@ -1,0 +1,34 @@
+{
+  "case": "sast_web",
+  "description": "A small Flask service where every handler takes customer input, plus look-alike code that is safe. Includes the three classes Bandit has no rule for (SSRF, path traversal, unverified JWT); missing them is the honest measure of what pattern-based SAST cannot see, and what the Phase v3 agent has to beat.",
+  "expected": [
+    {"id": "yaml-load-untrusted", "file": "app/views.py", "line": 18, "category": "sast", "severity": "high",
+     "note": "yaml.load on the request body with the default loader. Arbitrary object construction from customer input."},
+    {"id": "pickle-loads-untrusted", "file": "app/views.py", "line": 24, "category": "sast", "severity": "critical",
+     "note": "pickle.loads on the raw request body is remote code execution, full stop. The linter's medium badly undersells it.", "match": "B301"},
+    {"id": "sql-percent-format", "file": "app/views.py", "line": 32, "category": "sast", "severity": "high",
+     "note": "Query parameter %-formatted into SQL."},
+    {"id": "ssrf-preview", "file": "app/views.py", "line": 39, "category": "sast", "severity": "high",
+     "note": "Server-side request forgery: fetches any customer-supplied URL from inside the VPC, including cloud metadata endpoints. No Bandit rule exists for it."},
+    {"id": "path-traversal-download", "file": "app/views.py", "line": 45, "category": "sast", "severity": "high",
+     "note": "os.path.join with a customer-supplied name: ../../etc/passwd, or an absolute path that discards UPLOAD_DIR entirely. No Bandit rule exists for it."},
+    {"id": "jwt-signature-not-verified", "file": "app/views.py", "line": 50, "category": "sast", "severity": "critical",
+     "note": "JWT decoded with verify_signature disabled, then trusted for identity. Anyone can mint a token for any user. No Bandit rule exists for it."},
+    {"id": "flask-debug", "file": "app/views.py", "line": 58, "category": "configuration", "severity": "high",
+     "note": "Werkzeug debugger enabled: an interactive Python console on any error page."}
+  ],
+  "traps": [
+    {"id": "import-pickle", "file": "app/views.py", "line": 4,
+     "note": "Importing pickle is not a finding; the loads call on line 24 is. Same reasoning that put B404 (import subprocess) on the skip list. Reporting both counts one issue twice."},
+    {"id": "import-xml", "file": "app/safe.py", "line": 4,
+     "note": "Importing ElementTree is not a finding."},
+    {"id": "random-for-cosmetics", "file": "app/safe.py", "line": 13,
+     "note": "random.choice picking an avatar colour. B311 cannot tell a cosmetic choice from a token; nothing here needs a CSPRNG."},
+    {"id": "xml-parse-own-config", "file": "app/safe.py", "line": 27,
+     "note": "Parses the service's own config file, baked into the image. No attacker controls the input, so XXE does not apply."},
+    {"id": "md5-not-for-security", "file": "app/safe.py",
+     "note": "md5 with usedforsecurity=False for an ETag, and yaml.safe_load. Both are the correct forms."},
+    {"id": "container-bind-all", "file": "app/server.py", "line": 8,
+     "note": "A container has to bind 0.0.0.0 to receive traffic; the network boundary belongs to the orchestrator. B104 here is noise in every containerised service."}
+  ]
+}

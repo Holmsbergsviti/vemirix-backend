@@ -24,29 +24,45 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 18.09.2026 against `evals/corpus`, secrets + SAST scanners.
+Recorded 13.10.2026 against `evals/corpus` (9 cases, 28 labelled issues),
+secrets + SAST scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
-| **Precision** | **56.2%** | Of the reports a user would judge, nearly half are wrong. |
-| **Recall** | **90.0%** | 9 of 10 real issues found. |
-| F1 | 69.2% | |
-| **Reports per issue** | **2.33** | Every real issue is described more than twice over. |
-| True positives | 9 | |
-| False negatives | 1 | |
-| False positives | 7 | |
-| Duplicates | 5 | |
+| **Precision** | **80.8%** | About one report in five is noise. |
+| **Recall** | **75.0%** | 21 of 28 real issues found. |
+| F1 | 77.8% | |
+| Reports per issue | 1.24 | |
+| True positives | 21 | |
+| False negatives | 7 | |
+| False positives | 5 | |
+| Duplicates | 0 | |
 
-Read those two bolded numbers together. Recall is decent; the product's problem
-is **precision and duplication**, which is exactly the failure mode the roadmap's
-first guiding principle names — *a tool developers mute has failed*.
+The previous baseline read 100% on every metric. That was not a finished
+scanner; it was a corpus of 15 issues that the signal-quality work had been
+tuned against until it passed. Two cases added on 13.10.2026 are written from
+how credentials and injection actually show up in deployed services, not from
+what the scanners already handle:
 
-A note on how this number was arrived at, because it matters. An earlier draft of
-the corpus used low-entropy placeholder keys like `sk_live_EXAMPLEEXAMPLE...`,
-and scored 69% precision. That was flattery, not measurement: real credentials
-are high-entropy, which is exactly why the entropy detector fires on them a
-second time and inflates the backlog. Making the fixtures structurally faithful
-dropped precision by thirteen points. **A benchmark that is easier than reality
+- **`secrets_infra`** misses 4 of 6: an unquoted password in a Compose file, a
+  Django `SECRET_KEY`, a password inside a `postgresql://` URL, and an npm token
+  in `.npmrc`. The generic pattern needs a quoted value next to a keyword, and
+  none of these has both.
+- **`sast_web`** misses SSRF, path traversal and an unverified JWT (Bandit has
+  no rule for any of them), and reports five things that are fine: two bare
+  imports, `random` for a cosmetic choice, parsing the service's own config,
+  and a container binding `0.0.0.0`. It also rates `pickle.loads` on a request
+  body as medium.
+
+Those seven misses and five false positives are the work list. The three
+Bandit-blind classes are also the clearest statement of what the Phase v3
+agent has to do that pattern matching cannot.
+
+**Earlier history.** The first run, on 18.09.2026, scored 56.2% precision and
+90.0% recall on a smaller corpus. An earlier draft of that corpus used
+low-entropy placeholder keys like `sk_live_EXAMPLEEXAMPLE...` and scored 69%
+precision; making the fixtures structurally faithful dropped it thirteen
+points. Same lesson both times: **a benchmark that is easier than reality
 reports a product that is better than reality.**
 
 ---
@@ -143,6 +159,10 @@ Each case is a small repository with a `labels.json` beside it.
 | `secrets_traps` | Fixtures, placeholders, docs samples, content hashes. **Measures precision.** |
 | `sast_real` | Injection, shell execution, weak crypto, disabled TLS verification. |
 | `sast_traps` | Vendored code, migrations, tests, and correctly-written equivalents. |
+| `secrets_go`, `secrets_js` | Per-language credentials and fixtures for the multi-ecosystem scanner. |
+| `entropy_traps` | Identifiers and digests that are high-entropy but not secret. |
+| `secrets_infra` | Credentials in Compose, Django settings, connection URLs, `.npmrc`, `.tfvars` and shell scripts, plus look-alike traps. |
+| `sast_web` | A Flask service with deserialisation, SQL, SSRF, path traversal and JWT flaws, plus safe look-alikes. |
 
 The trap cases matter more than the true-positive cases. Any scanner can find a
 hardcoded key; what decides whether a team keeps the tool switched on is whether

@@ -16,8 +16,8 @@ jobs:
       APP_SECRET_KEY: ci-secret-key-not-used-in-production-0123456789
       # Tests use an in-memory SQLite DB (see tests/conftest.py); the migration
       # test spins up its own throwaway SQLite file.
-      DATABASE_URL: sqlite+aiosqlite:///:memory:
-      REDIS_URL: redis://localhost:6379/0
+      DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+      REDIS_URL: "redis://localhost:6379/0"
 
     steps:
       - uses: actions/checkout@v4
@@ -27,11 +27,13 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: requirements-dev.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install --require-hashes -r requirements-dev.txt
+          pip install --no-deps -e .
 
       - name: Lint (ruff)
         run: ruff check app/ tests/ scripts/
