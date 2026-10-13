@@ -1,0 +1,32 @@
+{
+  "case": "history_traps",
+  "description": "Things removed from a repository that look like credentials and are not. Reporting any of them from history is noise nobody can act on.",
+  "commits": [
+    {"message": "Initial commit", "files": {
+      "app/main.py": "def main():\n    return 0\n"
+    }},
+    {"message": "Docs and fixtures", "files": {
+      "docs/aws_example.py": "# From the AWS documentation.\nAWS_ACCESS_KEY_ID = \"AKIAIOSFODNN7EXAMPLE\"\n",
+      "tests/test_billing.py": "FAKE_STRIPE_KEY = \"sk_test_000000000000000000000000\"\n\n\ndef test_charge():\n    assert FAKE_STRIPE_KEY\n",
+      "app/ids.py": "BUILD_SALT = \"q8Zr3VnK2mXw9TbY7pLc4HdF6sJg1Ea5\"\n",
+      "vendor/sdk/client.py": "TOKEN = \"ghp_Zq3Xw8Ev5Rt2Yu7Io4Pa1Sd6Fg9Hj0Kl3Zx5c\"\n"
+    }},
+    {"message": "Remove docs, fixtures and vendored SDK", "files": {
+      "docs/aws_example.py": null,
+      "tests/test_billing.py": null,
+      "app/ids.py": null,
+      "vendor/sdk/client.py": null
+    }}
+  ],
+  "expected": [],
+  "traps": [
+    {"id": "aws-documented-example", "file": "docs/aws_example.py", "line": 2,
+     "note": "AWS's published example key. Public, grants nothing."},
+    {"id": "fake-stripe-test-key", "file": "tests/test_billing.py", "line": 1,
+     "note": "Test-mode key of zeros, named FAKE_, in a test file."},
+    {"id": "random-salt", "file": "app/ids.py", "line": 1,
+     "note": "Only looks random. Entropy-only matches are not reported from history."},
+    {"id": "vendored-sdk", "file": "vendor/sdk/client.py", "line": 1,
+     "note": "Vendored third-party code, excluded by the default ignore rules."}
+  ]
+}

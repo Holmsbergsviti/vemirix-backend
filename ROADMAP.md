@@ -105,7 +105,11 @@ Small, high-leverage improvements on the existing base.
       confidence wired through, `.vemirixignore`, non-live credential signals,
       CVSS vectors parsed, lockfile-aware dependency resolution, risk score
       recalibrated. See `docs/scanning.md` and `app/ai/risk_score.py`.
-- [ ] **Scan git history, not just the checkout.** The worker clones with
+- [x] **Scan git history, not just the checkout** (13.10.2026) — the clone
+      fetches a plan-sized window (`max_history_commits`) and
+      `app/scanners/history.py` reports credentials removed from the code but
+      still in old commits, one finding per value. See `docs/scanning.md`.
+      Original note: the worker cloned with
       `--depth=1`, so the scanners only ever see the tip. A credential that was
       committed and later removed is still exposed — it is reachable in every
       existing clone via `git log -p`, and it is the single most common way

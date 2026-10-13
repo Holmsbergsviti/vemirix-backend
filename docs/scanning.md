@@ -165,6 +165,38 @@ and 23% of 64-character ones, because a long random string accumulates
 word-shaped runs by chance. The measurement is in `evals/`; the rule is in
 `app/scanners/python/secrets.py`.
 
+## Git history
+
+Deleting a credential from the code does not take it out of the repository.
+Every clone and fork still holds the commit, and `git log -p` prints it. So a
+scan also walks the history (`app/scanners/history.py`): the clone fetches the
+last `max_history_commits` commits for the workspace's plan (200 free, 2,000
+team, 20,000 enterprise; see `app/core/plans.py`), and every line those commits
+*added* goes through the same credential rules as the checkout.
+
+- **One finding per credential.** A key copied across forty commits is one
+  finding, at the oldest commit in the window that added it. Values are
+  compared by digest, never kept.
+- **Still in the code means not from history.** A value that is also in the
+  current checkout is reported once, by the checkout scan, at its current
+  location. A key rotated in place is two findings: the old one (history) and
+  the new one (checkout), because both need revoking.
+- **No entropy-only matches.** "A random-looking string, in a file that no
+  longer exists" is not something anyone can triage, and on real repositories
+  it is most of what a history walk finds. Named formats, private keys, JWTs
+  and keyword assignments are reported; the same non-live signals apply.
+- **Bounded.** The walk stops at the plan's scanner time budget; findings up to
+  that point are kept.
+
+Checked on OWASP Juice Shop (13.10.2026, last 2,000 commits, 5 s): one
+finding, an RSA private key added to `terraform/networking.tf` in e434ba50 and
+since removed (it is one of Juice Shop's deliberate challenges). Nothing else.
+
+History findings carry the commit they were read from (`commit_sha` on the
+finding). Their file and line are where the credential was in that commit,
+which may no longer exist. The fix is to rotate the credential; rewriting
+history is optional and does not reach existing clones.
+
 ## Dependencies
 
 The dependency scanner is the only one whose findings are facts rather than

@@ -396,10 +396,15 @@ Get all findings for a scan.
     "cvss_score": null,
     "ai_explanation": "...",
     "ai_fix_step": "...",
-    "fingerprint": "a1b2c3d4e5f60001"
+    "fingerprint": "a1b2c3d4e5f60001",
+    "commit_sha": null
   }
 ]
 ```
+
+`commit_sha` is set only for findings that exist in git history but not in the
+current code (a credential committed and later removed). `file_path` and
+`line_start` then refer to that commit. See `docs/scanning.md`, *Git history*.
 
 Severity values: `critical` | `high` | `medium` | `low` | `info`
 Categories: `secrets` | `dependencies` | `sast` | `configuration` | `auth` | `other`

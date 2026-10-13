@@ -153,6 +153,7 @@ class CanonicalFinding:
     cve_id: str | None = None
     cvss_score: float | None = None
     specificity: int = 0
+    commit_sha: str | None = None   # set only for findings that live in git history
 
 
 # ── Normalization ──────────────────────────────────────────────────────────────
@@ -172,14 +173,17 @@ def _collapse_credential_duplicates(findings: list[CanonicalFinding]) -> list[Ca
     verify=False)` is both a TLS failure and a missing timeout, and a user
     fixing one should still see the other.
     """
-    best: dict[tuple[str, int], CanonicalFinding] = {}
+    best: dict[tuple[str, int, str | None], CanonicalFinding] = {}
     passthrough: list[CanonicalFinding] = []
 
     for f in findings:
         if f.category not in _CREDENTIAL_CATEGORIES or f.file_path is None or f.line_start is None:
             passthrough.append(f)
             continue
-        key = (f.file_path, f.line_start)
+        # History findings sit at the line a credential had in an old commit,
+        # which can be the same file and line as a different credential today.
+        # They are separate secrets to rotate, so they never collapse together.
+        key = (f.file_path, f.line_start, f.commit_sha)
         incumbent = best.get(key)
         if incumbent is None or (
             (f.specificity, -_SEVERITY_ORDER.get(f.severity, 9), f.confidence)
@@ -217,6 +221,7 @@ def normalize(raw_findings: list[RawFinding]) -> list[CanonicalFinding]:
             cvss_score=raw.cvss_score,
             fingerprint=fp,
             specificity=raw.specificity,
+            commit_sha=raw.commit_sha,
         ))
 
     result = _collapse_credential_duplicates(result)
