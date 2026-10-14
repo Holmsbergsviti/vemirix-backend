@@ -14,6 +14,7 @@ import pytest
 from app.scanners.base import DEFAULT_IGNORES, IgnoreRules
 from app.scanners.normalize import normalize
 from app.scanners.python.secrets import SecretsScanner, _looks_like_prose, _non_live_signals
+from app.scanners.python.triage import drop_reason
 
 LIVE_STRIPE = "sk_live_9Kq3ZmT7wR2bXvN8sL5cH1dG"
 LIVE_PAT = "ghp_7Bn2QwE9rT4yU6iO1pA3sD5fG8hJ0kL2zX4c"
@@ -268,3 +269,74 @@ def test_a_base64_blob_is_not_an_aws_key(tmp_path: Path):
     (tmp_path / "real.py").write_text('AWS_ACCESS_KEY_ID = "AKIA3QF7TVN2WXPLKM4D"\n')
     titles = [f.title for f in normalize(SecretsScanner(tmp_path).scan())]
     assert any("AWS" in t for t in titles), titles
+
+
+# ── Bandit second look ────────────────────────────────────────────────────────
+
+def _drop(tmp_path: Path, test_id: str, source: str, needle: str) -> str | None:
+    path = tmp_path / f"mod_{abs(hash(source))}.py"
+    path.write_text(source)
+    line = next(i for i, text in enumerate(source.splitlines(), 1) if needle in text)
+    return drop_reason(test_id, str(path), line)
+
+
+@pytest.mark.parametrize("source", [
+    "import random\nCOLOURS = ['a', 'b']\ndef avatar_colour():\n    return random.choice(COLOURS)\n",
+    "import random\ndef backoff(n):\n    return random.uniform(0, 2 ** n)\n",
+    "import random\nnode = random.choice(replicas)\n",
+])
+def test_random_that_is_not_a_secret_is_dropped(tmp_path: Path, source):
+    assert _drop(tmp_path, "B311", source, "random.") is not None
+
+
+@pytest.mark.parametrize("source", [
+    "import random\ndef make_reset_code():\n    return random.randint(100000, 999999)\n",
+    "import random\nsession_id = random.randint(0, 2 ** 64)\n",
+    "import random, string\ndef generate(n):\n    return ''.join(random.choice(string.ascii_letters) for _ in range(n))\n",
+    "import random\ndef ident():\n    return random.getrandbits(128)\n",
+    "import random\nclass ApiToken:\n    def new(self):\n        return random.random()\n",
+    "import random\nrng = random.Random(seed())\n",
+])
+def test_random_that_makes_a_secret_is_kept(tmp_path: Path, source):
+    assert _drop(tmp_path, "B311", source, "random.") is None
+
+
+@pytest.mark.parametrize("source", [
+    "import xml.etree.ElementTree as ET\ndef load():\n    return ET.parse('/etc/app/config.xml').getroot()\n",
+    "import os\nfrom xml.dom import minidom\nHERE = os.path.dirname(__file__)\n"
+    "doc = minidom.parse(os.path.join(HERE, 'schema.xml'))\n",
+    "from pathlib import Path\nfrom lxml import etree\nCONFIG = Path(__file__).parent / 'c.xml'\n"
+    "tree = etree.parse(str(CONFIG))\n",
+])
+def test_xml_parsed_from_a_fixed_path_is_dropped(tmp_path: Path, source):
+    needle = "parse("
+    assert _drop(tmp_path, "B314", source, needle) is not None
+
+
+@pytest.mark.parametrize("source", [
+    "import xml.etree.ElementTree as ET\ndef load(request):\n    return ET.fromstring(request.data)\n",
+    "import xml.etree.ElementTree as ET\ndef load(path):\n    return ET.parse(path)\n",
+    "import os\nimport xml.etree.ElementTree as ET\ndef load(name):\n"
+    "    return ET.parse(os.path.join('/srv', name))\n",
+    "import xml.etree.ElementTree as ET\nPATH = '/a.xml'\nPATH = input()\ntree = ET.parse(PATH)\n",
+])
+def test_xml_from_anywhere_else_is_kept(tmp_path: Path, source):
+    needle = "ET.parse(" if "ET.parse(" in source else "fromstring("
+    assert _drop(tmp_path, "B314", source, needle) is None
+
+
+def test_second_look_keeps_what_it_cannot_read(tmp_path: Path):
+    bad = tmp_path / "broken.py"
+    bad.write_text("def (:\n")
+    assert drop_reason("B311", str(bad), 1) is None
+    assert drop_reason("B311", str(tmp_path / "missing.py"), 1) is None
+    assert drop_reason("B608", str(bad), 1) is None
+
+
+def test_import_only_checks_are_skipped_but_their_call_checks_are_not():
+    from app.scanners.python.sast import _SKIP_TESTS
+
+    assert {"B403", "B405", "B104"} <= _SKIP_TESTS.keys()
+    # The uses stay on: pickle.loads, ElementTree.parse, and the modules with
+    # no call counterpart.
+    assert not {"B301", "B314", "B411", "B413"} & _SKIP_TESTS.keys()
