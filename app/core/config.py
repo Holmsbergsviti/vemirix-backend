@@ -88,6 +88,13 @@ class Settings(BaseSettings):
     anthropic_model_balanced: str = "claude-sonnet-5-5"
     anthropic_model_best: str = "claude-opus-5-5"
 
+    # AI triage agent (app/ai/agent/triage.py): reviews static-analysis
+    # findings against the code and checks for SSRF, path traversal and
+    # unverified JWTs. Runs only when a provider key is configured.
+    ai_triage_enabled: bool = True
+    ai_triage_model_profile: Literal["fast", "balanced", "best"] = "balanced"
+    ai_triage_max_tokens: int = 400_000
+
     # ── Workers / Clone sandbox ────────────────────────────────────────────
     clone_base_dir: str = str(Path(tempfile.gettempdir()) / "vemirix-clones")
     max_concurrent_scans_per_workspace: int = 3

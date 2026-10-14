@@ -48,6 +48,10 @@ class CaseResult:
     duplicates: list[dict[str, Any]] = field(default_factory=list)
     unlabelled: list[dict[str, Any]] = field(default_factory=list)
     reported_total: int = 0
+    # Only set when the triage agent ran: findings it suppressed, matched
+    # against the labels. Not counted in precision or recall.
+    wrongly_dismissed: list[dict[str, Any]] = field(default_factory=list)
+    rightly_dismissed: list[str] = field(default_factory=list)
 
     @property
     def expected_total(self) -> int:

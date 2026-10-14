@@ -132,6 +132,17 @@ def _mask_evidence(evidence: str | None, category: str) -> str | None:
     return result
 
 
+def mask_source(text: str) -> str:
+    """
+    Mask anything credential-shaped in raw source before it leaves the worker.
+
+    The strict, credential-category masks are used on purpose: this is for
+    code read by the triage agent, where an over-masked hash costs nothing
+    and an unmasked key would be sent to a model provider.
+    """
+    return _mask_evidence(text, "secrets") or ""
+
+
 # ── Canonical finding ──────────────────────────────────────────────────────────
 
 @dataclass
@@ -154,6 +165,15 @@ class CanonicalFinding:
     cvss_score: float | None = None
     specificity: int = 0
     commit_sha: str | None = None   # set only for findings that live in git history
+    # Set by the AI triage agent: "exploitable", "needs_review" or
+    # "not_exploitable", with its reasoning. Not-exploitable findings are also
+    # suppressed: kept and shown on request, left out of the score and report.
+    # agent_reported marks an issue the agent found that no scanner reported.
+    agent_verdict: str | None = None
+    agent_rationale: str | None = None
+    agent_reported: bool = False
+    suppressed: bool = False
+    suppressed_reason: str | None = None
 
 
 # ── Normalization ──────────────────────────────────────────────────────────────

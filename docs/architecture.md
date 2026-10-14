@@ -93,7 +93,8 @@ Three scanners, all producing `RawFinding` objects:
 Runs after scanning. Accepts a list of `CanonicalFinding` objects and returns `AnalysisResult`.
 
 **Tasks (all async, parallel where possible):**
-1. `risk_score.py` — deterministic weighted scoring (no LLM call)
+0. `agent/triage.py` — the triage agent (below); runs first, on the checkout
+1. `risk_score.py` — deterministic weighted scoring (no LLM call), over the findings triage kept
 2. `executive_summary.py` — overview + top risks + immediate actions
 3. `explain_finding.py` — per-finding explanation (batched)
 4. `generate_fix_plan.py` — ordered remediation steps with priority
@@ -105,6 +106,22 @@ Runs after scanning. Accepts a list of `CanonicalFinding` objects and returns `A
 - Automatic fallback if primary provider fails
 
 **Token usage** is recorded per-task in `AIUsageRecord` for metering.
+
+**Triage agent (`app/ai/agent/`).** A tool-using loop over the provider's
+`chat_with_tools`. It is given the static-analysis findings (credentials and
+dependencies excluded) and a short list of Python call sites where Bandit is
+blind (`candidates.py`: HTTP clients, file paths built in request handlers,
+`jwt.decode`), each with the code around it. It can read and search the clone
+(`workspace.py`: confined to the checkout, ignore rules applied, credentials
+masked) and answers with decision tools. Every decision is checked before it
+counts: a ruling of `not_exploitable` needs a reason; a reported issue must
+quote the code on the line it names, in a file it was shown, and must not
+repeat an existing finding. `not_exploitable` findings are suppressed with the
+agent's reason, never deleted, and `GET /scans/{id}/findings?include_suppressed=true`
+returns them. Bounded by steps per batch and `AI_TRIAGE_MAX_TOKENS` per scan;
+on a provider error, refusal or exhausted budget the remaining findings stay as
+the scanners reported them. The prompt is pinned by `PROMPT_VERSION` in
+`agent/prompts.py`. Scored with `make eval-agent` (see `evals/README.md`).
 
 ---
 

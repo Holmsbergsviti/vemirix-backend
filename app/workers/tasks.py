@@ -218,10 +218,14 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
 
             # AI reasoning
             engine = AIEngine()
-            analysis = await engine.run(canonical, repo_name=repo.full_name)
+            # The triage agent reads the checkout, so this runs before cleanup.
+            analysis = await engine.run(
+                canonical, repo_name=repo.full_name, repo_path=clone_dir, ignore=ignore,
+            )
 
-            # Store findings in DB
-            for cf in canonical:
+            # Store findings in DB: all of them, including ones triage
+            # dismissed, which stay visible with the agent's reason.
+            for cf in analysis.findings:
                 expl = analysis.explanations.get(cf.fingerprint)
                 finding = Finding(
                     id=new_uuid(),
@@ -240,6 +244,11 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                     cvss_score=cf.cvss_score,
                     fingerprint=cf.fingerprint,
                     commit_sha=cf.commit_sha,
+                    suppressed=cf.suppressed,
+                    suppressed_reason=cf.suppressed_reason,
+                    agent_verdict=cf.agent_verdict,
+                    agent_rationale=cf.agent_rationale,
+                    agent_reported=cf.agent_reported,
                     ai_explanation=expl.why_it_matters if expl else None,
                     ai_fix_step=expl.developer_context if expl else None,
                 )
@@ -263,7 +272,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             bd = analysis.breakdown
             job.risk_score = bd.score
             job.score_version = bd.score_version
-            job.findings_count = len(canonical)
+            job.findings_count = len(analysis.active_findings)
             job.critical_count = bd.critical_count
             job.high_count = bd.high_count
             job.medium_count = bd.medium_count

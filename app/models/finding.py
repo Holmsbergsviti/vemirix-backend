@@ -91,6 +91,13 @@ class Finding(Base, TimestampMixin):
     suppressed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     suppressed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # AI triage agent: "exploitable", "needs_review" or "not_exploitable"
+    # (also suppressed), with its reasoning. Null when the agent did not look
+    # at the finding. agent_reported: found by the agent, not by a scanner.
+    agent_verdict: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    agent_rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    agent_reported: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
     scan_job: Mapped[ScanJob] = relationship("ScanJob", back_populates="findings")
 
     def __repr__(self) -> str:
