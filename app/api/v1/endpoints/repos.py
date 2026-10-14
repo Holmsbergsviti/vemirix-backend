@@ -54,9 +54,12 @@ class ScanJobOut(BaseModel):
     findings_count: int
     critical_count: int
     high_count: int
+    medium_count: int
+    low_count: int
     commit_hash: str | None
     branch: str | None
     created_at: str
+    finished_at: str | None
 
 
 def _repo_out(r) -> RepoOut:
@@ -136,8 +139,10 @@ async def get_repo_scan_history(
             id=j.id, status=j.status, risk_score=j.risk_score,
             score_version=j.score_version,
             findings_count=j.findings_count, critical_count=j.critical_count,
-            high_count=j.high_count, commit_hash=j.commit_hash, branch=j.branch,
+            high_count=j.high_count, medium_count=j.medium_count,
+            low_count=j.low_count, commit_hash=j.commit_hash, branch=j.branch,
             created_at=j.created_at.isoformat(),
+            finished_at=j.finished_at.isoformat() if j.finished_at else None,
         )
         for j in jobs
     ]
