@@ -28,9 +28,7 @@ class ScanStatus:
     CANCELLED = "cancelled"
 
 
-class ScanMode:
-    SAFE = "safe"
-    AGGRESSIVE = "aggressive"
+# Scan modes live in app/core/modes.py with what each one runs.
 
 
 class ScanJob(Base, TimestampMixin):
@@ -51,8 +49,8 @@ class ScanJob(Base, TimestampMixin):
         index=True,
     )
     mode: Mapped[str] = mapped_column(
-        Enum("safe", "aggressive", name="scan_mode"),
-        default="safe",
+        Enum("quick", "standard", "deep", name="scan_mode"),
+        default="standard",
         nullable=False,
     )
 

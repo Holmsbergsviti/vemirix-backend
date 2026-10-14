@@ -73,7 +73,7 @@ async def test_scan_history_carries_counts_and_finish_time(
     done = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
     db_session.add(ScanJob(
         id=new_uuid(), repo_id=repo.id,
-        status="succeeded", mode="safe", risk_score=97, findings_count=41,
+        status="succeeded", mode="standard", risk_score=97, findings_count=41,
         critical_count=0, high_count=18, medium_count=23, low_count=0,
         commit_hash="3d8b07ee00ec22f049b55f983f2bca13881cb67c", branch="main",
         finished_at=done,

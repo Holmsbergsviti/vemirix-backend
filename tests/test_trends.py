@@ -83,7 +83,7 @@ async def test_trend_endpoint_ignores_failed_and_feature_branch_scans(
         (1, "succeeded", 9, "feature/x"),
     ]:
         db_session.add(ScanJob(
-            id=new_uuid(), repo_id=repo.id, status=status, mode="safe", branch=branch,
+            id=new_uuid(), repo_id=repo.id, status=status, mode="standard", branch=branch,
             risk_score=90 if crit else None, score_version=2,
             findings_count=crit, critical_count=crit,
             finished_at=now - timedelta(days=days_ago),

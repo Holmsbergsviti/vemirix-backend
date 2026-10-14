@@ -25,6 +25,7 @@ from app.core.errors import (
     ValidationError,
 )
 from app.core.logging import get_logger
+from app.core.modes import DEFAULT_MODE, MODES, ai_configured, unavailable_reason
 from app.core.plans import ScanBudget, get_budget
 from app.db.base import new_uuid
 from app.models.repo import Repo
@@ -222,15 +223,24 @@ async def create_scan_job(
     db: AsyncSession,
     repo_id: str,
     user_id: str,
-    mode: str = "safe",
+    mode: str = DEFAULT_MODE,
     branch: str | None = None,
 ) -> ScanJob:
     repo = await _assert_repo_access(db, repo_id, user_id)
+    spec = MODES.get(mode)
+    if spec is None:
+        raise ValidationError(f"{mode!r} is not a scan mode. Use one of: {', '.join(MODES)}.")
     branch = validate_branch_name(branch) if branch else repo.default_branch
 
     # Workspace.plan does not exist yet, so every workspace gets the configured
     # default. When the column lands this becomes `workspace.plan`.
     budget = get_budget(settings.default_plan)
+
+    reason = unavailable_reason(spec, budget)
+    if reason:
+        if not ai_configured():
+            raise ValidationError(reason)
+        raise PlanLimitError(reason, detail={"mode": mode, "plan": budget.plan})
 
     await _enforce_concurrency(db, repo)
     await _enforce_repo_size(db, repo, budget)
@@ -257,7 +267,8 @@ async def create_scan_job(
         # Still return the job — operator can retry via queue
 
     logger.info(
-        "Scan job created", job_id=job.id, repo_id=repo_id, branch=branch, plan=budget.plan
+        "Scan job created", job_id=job.id, repo_id=repo_id, branch=branch, mode=mode,
+        plan=budget.plan,
     )
     return job
 

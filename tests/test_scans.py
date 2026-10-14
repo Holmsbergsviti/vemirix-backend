@@ -60,7 +60,7 @@ async def test_create_scan_success(client: AsyncClient, auth_headers, test_works
     with patch("app.workers.queue.enqueue_scan", new_callable=AsyncMock) as mock_enqueue:
         resp = await client.post(
             "/api/v1/scans",
-            json={"repo_id": repo.id, "mode": "safe"},
+            json={"repo_id": repo.id, "mode": "standard"},
             headers=auth_headers,
         )
         assert resp.status_code == 202, resp.text
@@ -92,7 +92,7 @@ async def test_get_scan_found(client: AsyncClient, auth_headers, test_workspace,
     await db_session.flush()
 
     job = ScanJob(
-        id=new_uuid(), repo_id=repo.id, status="queued", mode="safe",
+        id=new_uuid(), repo_id=repo.id, status="queued", mode="standard",
         findings_count=0, critical_count=0, high_count=0, medium_count=0, low_count=0,
     )
     db_session.add(job)
@@ -119,7 +119,7 @@ async def test_list_findings_empty(client: AsyncClient, auth_headers, test_works
     await db_session.flush()
 
     job = ScanJob(
-        id=new_uuid(), repo_id=repo.id, status="succeeded", mode="safe",
+        id=new_uuid(), repo_id=repo.id, status="succeeded", mode="standard",
         findings_count=0, critical_count=0, high_count=0, medium_count=0, low_count=0,
     )
     db_session.add(job)

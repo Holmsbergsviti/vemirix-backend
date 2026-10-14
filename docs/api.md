@@ -328,9 +328,32 @@ Create and enqueue a new scan job.
 
 **Body:**
 ```json
-{ "repo_id": "uuid", "mode": "safe" }
+{ "repo_id": "uuid", "mode": "standard", "branch": "main" }
 ```
-Modes: `safe` (default) | `aggressive` (reserved; not implemented in v1)
+Modes (`app/core/modes.py`):
+
+| Mode | Runs | AI |
+|---|---|---|
+| `quick` | secrets + dependencies in the checkout (shallow clone) | no |
+| `standard` (default) | every scanner: secrets, dependencies, static analysis, git history window, passive deployment check | no |
+| `deep` | standard + triage agent, explanations, executive summary, fix plan | yes |
+
+`safe`, the old default, is accepted and stored as `standard`. Any other value
+is `422`. `deep` is `422` when no AI provider is configured and `402
+plan_limit_exceeded` when the plan has no AI budget (a local Ollama model is
+exempt: it costs nothing per token).
+
+### `GET /scans/modes`
+The modes above, with whether each can run here. Use it to disable choices in
+a UI rather than letting the create call fail.
+
+```json
+[
+  { "mode": "quick", "label": "Quick", "description": "…", "available": true, "reason": null },
+  { "mode": "deep", "label": "Deep", "description": "…", "available": false,
+    "reason": "Deep scans need an AI provider, and none is configured on this server." }
+]
+```
 
 **Response `202`:** full scan job with `status: "queued"`.
 
@@ -358,7 +381,7 @@ Poll scan status.
   "id": "uuid",
   "repo_id": "uuid",
   "status": "succeeded",
-  "mode": "safe",
+  "mode": "standard",
   "risk_score": 72,
   "score_version": 2,
   "findings_count": 5,

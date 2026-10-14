@@ -125,7 +125,7 @@ async def seed():
             repo_id=repo_id,
             triggered_by=user_id,
             status="succeeded",
-            mode="safe",
+            mode="standard",
             risk_score=62,
             findings_count=3,
             critical_count=1,

@@ -1,0 +1,106 @@
+"""
+Scan modes: what a scan runs.
+
+The plan (`app/core/plans.py`) caps how much a scan may consume; the mode
+picks which stages run inside that cap. They are separate on purpose: a team
+on a large plan still wants a ten-second check before a demo, and a mode never
+grants more than the plan allows.
+
+- quick:    secrets and dependencies in the current checkout. No history,
+            no static analysis, no deployment check, no AI. Seconds.
+- standard: every scanner: secrets, dependencies, static analysis, the git
+            history window and the passive deployment check. No AI, so it
+            costs no tokens. The default.
+- deep:     standard plus the AI layer: the triage agent, explanations,
+            executive summary and fix plan. Needs an AI provider and, unless
+            that provider is a local model, a plan with an AI budget.
+
+PR (diff-only) and live (dynamic testing) modes are on the roadmap; the
+`aggressive` name is kept for the latter and is not accepted until it exists.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from app.core.config import settings
+from app.core.plans import ScanBudget
+
+
+class ScanMode:
+    QUICK = "quick"
+    STANDARD = "standard"
+    DEEP = "deep"
+
+
+@dataclass(frozen=True)
+class ModeSpec:
+    name: str
+    label: str
+    description: str
+    sast: bool
+    history: bool
+    deployment: bool
+    ai: bool
+
+
+MODES: dict[str, ModeSpec] = {
+    ScanMode.QUICK: ModeSpec(
+        name=ScanMode.QUICK,
+        label="Quick",
+        description="Secrets and vulnerable dependencies in the current code. Seconds.",
+        sast=False, history=False, deployment=False, ai=False,
+    ),
+    ScanMode.STANDARD: ModeSpec(
+        name=ScanMode.STANDARD,
+        label="Standard",
+        description=(
+            "Every scanner: secrets, dependencies, static analysis, git history "
+            "and the deployed site. No AI."
+        ),
+        sast=True, history=True, deployment=True, ai=False,
+    ),
+    ScanMode.DEEP: ModeSpec(
+        name=ScanMode.DEEP,
+        label="Deep",
+        description=(
+            "Standard plus the AI agent: it checks which findings are exploitable, "
+            "explains them and writes a fix plan. Slower, uses AI tokens."
+        ),
+        sast=True, history=True, deployment=True, ai=True,
+    ),
+}
+
+DEFAULT_MODE = ScanMode.STANDARD
+
+# Values stored before modes existed. Both ran every scanner, so both read as
+# standard; `aggressive` was never implemented.
+LEGACY_MODES = {"safe": ScanMode.STANDARD, "aggressive": ScanMode.STANDARD}
+
+
+def get_mode(name: str | None) -> ModeSpec:
+    """Resolve a stored mode name, including pre-modes values, to its spec."""
+    name = LEGACY_MODES.get(name or "", name or DEFAULT_MODE)
+    return MODES.get(name, MODES[DEFAULT_MODE])
+
+
+def ai_configured() -> bool:
+    """Whether the configured AI provider can run without a call to find out."""
+    provider = settings.ai_default_provider
+    if provider == "ollama":
+        return bool(settings.ollama_base_url)
+    if provider == "anthropic":
+        return bool(settings.anthropic_api_key)
+    return bool(settings.openai_api_key)
+
+
+def unavailable_reason(mode: ModeSpec, budget: ScanBudget) -> str | None:
+    """Why `mode` cannot run under `budget` on this deployment, or None if it can."""
+    if not mode.ai:
+        return None
+    if not ai_configured():
+        return "Deep scans need an AI provider, and none is configured on this server."
+    # A local model costs nothing per token, so the plan's AI budget, which
+    # exists to bound spend, does not apply to it.
+    if settings.ai_default_provider != "ollama" and not budget.explains_findings:
+        return f"Deep scans are not included in the {budget.plan} plan."
+    return None

@@ -71,28 +71,33 @@ class AIEngine:
         repo_name: str = "the repository",
         repo_path: Path | None = None,
         ignore: IgnoreRules | None = None,
+        use_ai: bool = True,
     ) -> AnalysisResult:
         """Run all AI tasks and return the full analysis result.
 
         `findings` may come back longer than it went in (issues the triage
         agent found) and with some suppressed (findings it dismissed).
+
+        `use_ai=False` (every mode but deep) skips every model call and returns
+        the scanner findings with the deterministic risk score.
         """
         usage: list[UsageRecord] = []
+        provider = self._provider if use_ai else None
 
         # 0. Triage: needs the checkout, so only when the caller passes one.
         triage = None
-        if self._provider is not None and repo_path is not None and settings.ai_triage_enabled:
+        if provider is not None and repo_path is not None and settings.ai_triage_enabled:
             profile = settings.ai_triage_model_profile
             try:
                 agent = TriageAgent(
-                    self._provider, model_profile=profile,
+                    provider, model_profile=profile,
                     budget=TriageBudget(max_tokens=settings.ai_triage_max_tokens),
                 )
                 result = await agent.run(repo_path, findings, ignore=ignore)
                 findings, triage = result.findings, result.stats
                 if triage.steps:
                     usage.append(UsageRecord(
-                        "ai_triage", self._provider.name, profile,
+                        "ai_triage", provider.name, profile,
                         triage.prompt_tokens, triage.completion_tokens,
                     ))
             except Exception as e:
@@ -107,7 +112,7 @@ class AIEngine:
         logger.info("Risk score computed", score=breakdown.score, label=breakdown.label)
 
         # No AI provider configured — return scanner-only result.
-        if self._provider is None:
+        if provider is None:
             return AnalysisResult(
                 findings=findings,
                 breakdown=breakdown,
@@ -123,11 +128,11 @@ class AIEngine:
             exec_summary, pt, ct = await generate_executive_summary(
                 findings=active,
                 breakdown=breakdown,
-                provider=self._provider,
+                provider=provider,
                 repo_name=repo_name,
                 model_profile=self._model_profile,
             )
-            usage.append(UsageRecord("executive_summary", self._provider.name, self._model_profile, pt, ct))
+            usage.append(UsageRecord("executive_summary", provider.name, self._model_profile, pt, ct))
             logger.info("Executive summary generated")
         except Exception as e:
             logger.error("Executive summary failed", error=str(e))
@@ -139,11 +144,11 @@ class AIEngine:
             try:
                 explanation, pt, ct = await explain_finding(
                     finding=finding,
-                    provider=self._provider,
+                    provider=provider,
                     model_profile="fast",
                 )
                 explanations[finding.fingerprint] = explanation
-                usage.append(UsageRecord("explain_finding", self._provider.name, "fast", pt, ct))
+                usage.append(UsageRecord("explain_finding", provider.name, "fast", pt, ct))
             except Exception as e:
                 logger.warning("Explanation failed for finding", title=finding.title, error=str(e))
 
@@ -152,10 +157,10 @@ class AIEngine:
         try:
             fix_plan, pt, ct = await generate_fix_plan(
                 findings=active,
-                provider=self._provider,
+                provider=provider,
                 model_profile=self._model_profile,
             )
-            usage.append(UsageRecord("generate_fix_plan", self._provider.name, self._model_profile, pt, ct))
+            usage.append(UsageRecord("generate_fix_plan", provider.name, self._model_profile, pt, ct))
             logger.info("Fix plan generated", steps=len(fix_plan.steps))
         except Exception as e:
             logger.error("Fix plan generation failed", error=str(e))

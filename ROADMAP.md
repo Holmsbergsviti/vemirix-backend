@@ -140,6 +140,12 @@ Small, high-leverage improvements on the existing base.
       product. Either way each language needs its own eval corpus first.
 - [ ] **More scanners** — IaC/Dockerfile checks, `.env`/config misconfig, license flags.
 - [ ] **Quality harness** — benchmark repos with labeled findings; track precision/recall and false-positive rate release over release.
+- [x] **Scan modes** (14.10.2026) — `quick` (secrets + deps, seconds),
+      `standard` (every scanner, no AI, the default) and `deep` (standard + the
+      AI agent). The plan caps how much a scan uses; the mode picks what runs.
+      Replaces `safe`/`aggressive`, which were stored but never read. Two more
+      modes are planned: **PR** (Phase v2, diff-only with a pass/fail check) and
+      **live** (Phase v4, dynamic testing of a verified deployment).
 
 ---
 
@@ -148,7 +154,7 @@ Small, high-leverage improvements on the existing base.
 Move from "scan on demand" to "always watching."
 
 - **GitHub App** (beyond OAuth): Checks API status on commits, inline PR annotations, and a pass/fail gate.
-- **Diff-aware scanning** — on a PR, scan only what changed; report deltas, not the whole backlog.
+- **Diff-aware scanning** — on a PR, scan only what changed; report deltas, not the whole backlog. Ships as the `pr` scan mode.
 - **Scheduled rescans** + **webhooks** (scan on push / on release).
 - **Notifications** — Slack, email, and a digest of new criticals.
 - **Trends** — risk-score history per repo, mean-time-to-remediation, exposure over time.
