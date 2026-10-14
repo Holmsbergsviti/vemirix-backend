@@ -116,9 +116,9 @@ async def exchange_github_code(
     Returns:
         (user, tokens, is_new_user)
     """
-    gh_service = GitHubService()
-    access_token, scope = await gh_service.exchange_code(code)
-    gh_user = await gh_service.get_authenticated_user(access_token)
+    async with GitHubService() as gh_service:
+        grant = await gh_service.exchange_code(code)
+        gh_user = await gh_service.get_authenticated_user(grant.access_token)
 
     github_id = str(gh_user["id"])
     github_login = gh_user.get("login", "")
@@ -132,9 +132,11 @@ async def exchange_github_code(
     )
 
     if identity:
-        # Update access token
-        identity.access_token = access_token
-        identity.token_scope = scope
+        # A fresh sign-in replaces the whole grant, renewal pair included.
+        identity.access_token = grant.access_token
+        identity.token_scope = grant.scope
+        identity.refresh_token = grant.refresh_token
+        identity.token_expires_at = grant.expires_at
         user = await db.get(User, identity.user_id)
         if not user:
             raise NotFoundError("User not found for GitHub identity.")
@@ -161,8 +163,10 @@ async def exchange_github_code(
             user_id=user.id,
             github_id=github_id,
             github_login=github_login,
-            access_token=access_token,
-            token_scope=scope,
+            access_token=grant.access_token,
+            token_scope=grant.scope,
+            refresh_token=grant.refresh_token,
+            token_expires_at=grant.expires_at,
         )
         db.add(identity)
 

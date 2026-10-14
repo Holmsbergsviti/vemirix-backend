@@ -40,6 +40,20 @@ class ForbiddenError(VemirixError):
     error_code = "forbidden"
 
 
+class GitHubAuthError(VemirixError):
+    """
+    The user's GitHub grant no longer works: expired, revoked, or never made.
+
+    Deliberately not 401. A 401 tells the browser app its own Vemirix session
+    is over, and it signs the person out. Here the Vemirix session is fine;
+    only the GitHub side needs a fresh sign-in, and the client keys off
+    `error_code` to offer exactly that.
+    """
+
+    status_code = status.HTTP_403_FORBIDDEN
+    error_code = "github_reauth_required"
+
+
 class ConflictError(VemirixError):
     status_code = status.HTTP_409_CONFLICT
     error_code = "conflict"
