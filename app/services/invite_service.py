@@ -115,7 +115,7 @@ async def invite(
     db.add(record)
     await db.flush()
     logger.info("Invitation created", workspace_id=workspace_id, invite_id=record.id, role=role)
-    return InviteResult(invite=record, url=f"{settings.frontend_url.rstrip('/')}/invite/{token}")
+    return InviteResult(invite=record, url=f"{settings.frontend_url.rstrip('/')}/app/invite/{token}")
 
 
 async def list_pending(db: AsyncSession, workspace_id: str, user_id: str) -> list[WorkspaceInvite]:
