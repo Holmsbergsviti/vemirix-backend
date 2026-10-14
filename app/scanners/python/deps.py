@@ -45,10 +45,13 @@ from app.scanners.ecosystems import (
     LOCKFILES,
     MANIFESTS,
     Package,
+    gradle_scopes,
     parse_lockfile,
     parse_manifest,
 )
 from app.scanners.npm_tree import TREE_PARSERS, NpmTree
+
+_GRADLE_SCOPED = frozenset({"gradle.lockfile", "build.gradle", "build.gradle.kts"})
 
 _OSV_API = "https://api.osv.dev/v1/query"
 
@@ -194,11 +197,18 @@ class DepsScanner(ScannerBase):
         lock_sources: dict[str, str] = {}
         self.npm_tree: NpmTree | None = None
         self.npm_manifests: dict[str, dict] = {}
+        gradle_runtime: set[str] = set()
+        gradle_dev: set[str] = set()
 
         for path in sorted(self.repo_path.rglob("*")):
             if not path.is_file() or self._is_ignored(path):
                 continue
             name = path.name.lower()
+
+            if name in _GRADLE_SCOPED:
+                runtime, dev = gradle_scopes(path)
+                gradle_runtime |= runtime
+                gradle_dev |= dev
 
             if name in LOCKFILES:
                 ecosystem, found = parse_lockfile(path)
@@ -228,6 +238,8 @@ class DepsScanner(ScannerBase):
                 loose.setdefault(ecosystem, set()).update(ranges)
                 sources.setdefault(ecosystem, self._relative(path))
 
+        # Only test or compiler configurations use these, in every Gradle file.
+        self.gradle_dev = gradle_dev - gradle_runtime
         sources.update(lock_sources)   # name the file the versions came from
         packages: list[Package] = []
         unresolved: dict[str, set[str]] = {}
@@ -289,7 +301,7 @@ class DepsScanner(ScannerBase):
             vulns = _query_osv(pkg.name, pkg.version, pkg.ecosystem)
             if not vulns:
                 continue
-            placement = npm.place(pkg.name) if pkg.ecosystem == "npm" else None
+            placement = self._place(pkg, npm)
             vulnerable.append(_Vulnerable(pkg, self._judge(pkg, vulns, placement), placement))
 
         findings: list[RawFinding] = []
@@ -297,6 +309,13 @@ class DepsScanner(ScannerBase):
         findings.extend(self._package_finding(v, sources) for v in vulnerable)
         findings.extend(self._unresolved(unresolved, sources))
         return findings
+
+    def _place(self, pkg: Package, npm: NpmContext) -> Placement | None:
+        if pkg.ecosystem == "npm":
+            return npm.place(pkg.name)
+        if pkg.ecosystem == "Maven" and pkg.name in self.gradle_dev:
+            return Placement(scope="dev", direct=True, browser_only=False)
+        return None
 
     # ── Findings ──────────────────────────────────────────────────────────────
 
@@ -404,7 +423,7 @@ class DepsScanner(ScannerBase):
         advisories = sum(len(v.advisories) for v in folded)
         worst_seen = worst(v.severity for v in folded) if folded else "info"
         severity = "high" if SEVERITY_ORDER.index(worst_seen) >= SEVERITY_ORDER.index("high") else "medium"
-        placement = npm.place(pkg.name) if pkg.ecosystem == "npm" else None
+        placement = self._place(pkg, npm)
         if placement and placement.scope == "dev":
             severity = step_down(severity, 2)
         major = ".".join(str(x) for x in version_tuple(pkg.version)[: len(eol.supported_from)]) or pkg.version

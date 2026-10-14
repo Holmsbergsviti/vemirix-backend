@@ -58,8 +58,8 @@ live — see below.
 | JavaScript / TypeScript | yes | npm | yes (Vemirix rules) |
 | Go | yes | Go modules | yes (Vemirix rules) |
 | Ruby (incl. ERB) | yes | RubyGems | yes (Vemirix rules) |
-| Java | yes | Maven | yes (Vemirix rules) |
-| Kotlin | yes | Maven | no |
+| Java | yes | Maven, Gradle | yes (Vemirix rules) |
+| Kotlin | yes | Maven, Gradle | no |
 | PHP | yes | Packagist | yes (Vemirix rules) |
 | C# / .NET (incl. Razor) | yes | NuGet | yes (Vemirix rules) |
 | Rust | yes | crates.io | no |
@@ -222,6 +222,24 @@ before this existed, a project declaring ranges — which is how most modern
 Python projects are laid out — received exactly that for packages nobody had
 looked at. Vemirix's own repository declared 34 dependencies this way and had
 never had one checked.
+
+### Gradle
+
+Gradle builds resolve from Maven repositories, so their packages are checked as
+OSV `Maven` packages (`group:artifact`), from three files:
+
+- **`gradle.lockfile`** is a lockfile like any other. Each line names the
+  configurations that use the module, so a module only test or compiler
+  configurations use (`testRuntimeClasspath`, `annotationProcessor`, `kapt`)
+  is *dev only*: two severity steps down, still listed. A module that ships
+  from any Gradle file in the repository is never dev only.
+- **`build.gradle` / `build.gradle.kts`**: literal versions, plus a version held
+  in a variable defined in the same file (`val ktorVersion = "2.3.0"`). The
+  Spring Boot plugin's version is the version of every Spring Boot artifact, so
+  versionless starters take it, and Spring Boot 2 is flagged as end of life
+  without a lockfile. BOM-managed, `gradle.properties` and dynamic (`1.+`)
+  versions are reported as unresolved.
+- **`gradle/libs.versions.toml`**, the version catalog, with `version.ref`.
 
 ### Where severity comes from
 
