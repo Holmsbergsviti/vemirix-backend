@@ -243,6 +243,46 @@ Every dependency finding says which of these it rests on. A severity derived
 from a CVSS vector and one defaulted because nothing was published should not
 look alike in a report.
 
+### One finding per package, judged for where it runs
+
+Botsmith, a Fastify + Vite pnpm monorepo, was scanned on 14.10.2026 and came
+out 100/Critical with 95 findings, 93 of them advisories. Its owner checked
+every one against the code; almost none described something exploitable. The
+scanner now does four things about that, all in `app/scanners/python/deps.py`
+and the modules it names:
+
+1. **One finding per package version.** fast-uri used to be eight findings and
+   axios twenty. A package is upgraded once, so it is one finding: severity is
+   the worst advisory that applies, each advisory is listed inside with its own
+   rating and fix, and the remediation names the version that clears them all.
+2. **Where it runs** (`dep_context.py`, from the pnpm or npm v2+ lockfile
+   graph). A package only devDependencies reach (vitest, vite, postcss) is
+   *dev only*: two severity steps down, low confidence, still listed. So is
+   anything only an install-time helper reaches (bcrypt → node-pre-gyp → tar).
+   A monorepo's root package.json and workspaces only linked as
+   devDependencies (shared lint config) do not ship. A transitive runtime
+   package keeps its severity at medium confidence and says what pulls it in.
+3. **What the advisory needs** (`dep_judgement.py`). "The following MUST ALL be
+   true", "only apps that ...": one step down. A prototype-pollution gadget
+   needs a separate pollution bug first: one step down. An advisory about
+   Node's HTTP/2 adapter or `NO_PROXY` on a package only browser bundles use:
+   low. Each adjustment is written next to the advisory in the finding.
+4. **An unsupported framework is the finding.** When the installed major is
+   past end of life (Fastify 4, Vue 2, AngularJS, Django before 5.2, Spring
+   Boot 2), one high finding says so, and the vulnerable packages that only it
+   pulls in are folded into it: they cannot be fixed one by one, and the
+   upgrade removes them. The table is short and dated on purpose.
+
+pnpm's v9 lockfile quotes scoped keys (`'@fastify/jwt@8.0.1':`), which the
+old line parser skipped, so every scoped package was reported as "not pinned,
+no lockfile" on a repository with its lockfile committed. It is now parsed as
+YAML, all lockfile versions (v5, v6, v9), and workspace packages
+(`workspace:*`, `link:`) are recognised as the repository's own code.
+
+None of this hides a finding: the version match is still a fact. With no
+lockfile graph (yarn, npm v1), only direct dependencies can be placed, and
+everything else counts as runtime.
+
 ## The running deployment
 
 A repository can be pointed at the site it runs on, and a scan then covers
@@ -318,6 +358,29 @@ a condition on what reaches it:
 | spliced | Wrong when a non-constant value is spliced into the string. A value passed as a bound parameter is the fix, so it does not count. | SQL text |
 | dynamic | As spliced, but request input anywhere on the line counts too. | shell commands, `eval` |
 | tainted | Fine with the service's own values, wrong with the customer's. | SSRF, path traversal, XSS, open redirect, deserialization, `include` |
+
+Two forms that look like sinks are not, and are left alone:
+
+- **A URL whose host is written in the code.** `fetch(`${BASE}/bot${token}`)`
+  with `BASE = "https://api.telegram.org"` sends customer input only into the
+  path; the host cannot move, so it is not SSRF. The literal must reach a `/`
+  after the host: `${BASE}${input}` is still reported, because an input of
+  `@evil.test` changes where it goes.
+- **Tagged SQL templates.** Prisma's `$queryRaw`/`$executeRaw`/`Prisma.sql` and
+  the `sql` tag of postgres.js, slonik and drizzle send every `${}` as a bound
+  parameter, across however many lines the query takes.
+  `$queryRawUnsafe(...)`, `Prisma.raw()` and untagged templates are still
+  reported.
+
+One rule runs over Python too: a secret read from the environment with a
+literal fallback (`process.env.JWT_SECRET || 'dev_secret_change_me'`,
+`os.environ.get("SECRET_KEY", "insecure")`, `ENV.fetch`, `env()`, `@Value`)
+is a medium configuration finding (`VX-SECRET-FALLBACK`): if the variable is
+missing in production the service starts and signs with a string anyone can
+read. An empty default, a non-secret name (`PORT`, `*_URL`, `*_ID`), or a file
+that throws when the variable is missing is left alone. On
+node-express-realworld-example-app it finds the three `'superSecret'`
+fallbacks; on Juice Shop, which uses empty defaults, nothing.
 
 **Request input** means the framework's own accessors — `req.query`,
 `r.URL.Query()`, `@RequestParam`, `params[...]`, `$_GET`, `[FromQuery]` and

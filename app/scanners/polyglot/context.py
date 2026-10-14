@@ -415,3 +415,87 @@ _AFTER_IDENTIFIER = re.compile(r"""^\}?[`"\]]?\.[A-Za-z_*]|^\}?`""")
 
 def _identifier_position(line: str, start: int, end: int) -> bool:
     return bool(_BEFORE_IDENTIFIER.search(line[:start]) or _AFTER_IDENTIFIER.match(line[end:]))
+
+
+# Tagged templates that turn every `${...}` into a bound parameter: Prisma's
+# $queryRaw/$executeRaw and Prisma.sql, and the `sql` tag of postgres.js,
+# slonik, drizzle and sql-template-strings. The untagged template, and
+# $queryRawUnsafe(), splice text and stay findings.
+_SAFE_SQL_TAG = re.compile(r"(?:\$queryRaw|\$executeRaw|\bPrisma\.sql|\bsql(?:\.\w+)?|\bSQL)\s*(?:<[^<>]*>)?\s*$")
+# Inside a safe tag these still splice raw text.
+_RAW_SQL_ESCAPE = re.compile(r"\b(?:Prisma\.raw|sql\.raw|sql\.unsafe|raw)\s*\(")
+
+
+def parameterised_template_lines(lines: list[str]) -> set[int]:
+    """
+    1-based numbers of JavaScript lines that sit wholly inside safe tagged SQL
+    templates -- every template literal touching the line is one -- and splice
+    nothing raw into them.
+
+    A small lexer, not a parser: it follows strings, comments and template
+    literals (with their `${}` nesting) across lines, which is what a query
+    written over five lines needs. Regex literals are not recognised; a stray
+    backtick in one can only cost a skip, never add a finding.
+    """
+    safe: set[int] = set()
+    stack: list[bool] = []          # open templates: is each one safe-tagged?
+    braces: list[int] = []          # `{` depth inside each `${`
+    state = "code"                  # code | sq | dq | line_comment | block_comment
+    text_so_far = ""
+    for lineno, line in enumerate(lines, start=1):
+        touched: list[bool] = list(stack[-1:]) if stack and (not braces or braces[-1] < 0) else []
+        i = 0
+        if state == "line_comment":
+            state = "code"
+        while i < len(line):
+            ch = line[i]
+            nxt = line[i + 1] if i + 1 < len(line) else ""
+            in_template_text = bool(stack) and (not braces or len(braces) < len(stack))
+            if state == "block_comment":
+                if ch == "*" and nxt == "/":
+                    state, i = "code", i + 2
+                    continue
+            elif state in ("sq", "dq"):
+                if ch == "\\":
+                    i += 2
+                    continue
+                if (ch == "'" and state == "sq") or (ch == '"' and state == "dq"):
+                    state = "code"
+            elif in_template_text:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "`":
+                    stack.pop()
+                elif ch == "$" and nxt == "{":
+                    braces.append(0)
+                    i += 2
+                    continue
+            else:  # code, possibly inside a ${...}
+                if ch == "/" and nxt == "/":
+                    state = "line_comment"
+                    break
+                if ch == "/" and nxt == "*":
+                    state, i = "block_comment", i + 2
+                    continue
+                if ch == "'":
+                    state = "sq"
+                elif ch == '"':
+                    state = "dq"
+                elif ch == "`":
+                    is_safe = bool(_SAFE_SQL_TAG.search(text_so_far + line[:i]))
+                    stack.append(is_safe)
+                    touched.append(is_safe)
+                elif braces and ch == "{":
+                    braces[-1] += 1
+                elif braces and ch == "}":
+                    if braces[-1] == 0:
+                        braces.pop()
+                    else:
+                        braces[-1] -= 1
+            i += 1
+        if touched and all(touched) and not _RAW_SQL_ESCAPE.search(line):
+            safe.add(lineno)
+        # Only the tail matters for spotting a tag that ends one line.
+        text_so_far = (text_so_far + line + "\n")[-200:]
+    return safe

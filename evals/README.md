@@ -24,21 +24,36 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 14.10.2026 against `evals/corpus` and `evals/history` (18 cases, 99
+Recorded 14.10.2026 against `evals/corpus` and `evals/history` (19 cases, 102
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
 | **Precision** | **100%** | |
-| **Recall** | **92.9%** | 92 of 99 real issues found. |
-| F1 | 96.3% | |
+| **Recall** | **93.1%** | 95 of 102 real issues found. |
+| F1 | 96.5% | |
 | Reports per issue | 1.00 | |
-| True positives | 92 | |
+| True positives | 95 | |
 | False negatives | 7 | |
 | False positives | 0 | |
 | Duplicates | 0 | |
 
-The rise is the five `sast_web` false positives, all Bandit: two bare imports
+The new case is `sast_node_api`, a Fastify + Prisma API shaped like Botsmith,
+whose owner checked a Vemirix report by hand. Before the fix it scored 3 false
+positives and 1 miss out of 3 issues: both Telegram calls reported as SSRF
+(the host is fixed; the token only reaches the path), Prisma's `$queryRaw`
+tagged template reported as SQL injection (Prisma binds every `${}`), and the
+JWT secret falling back to `'dev_secret_change_me'` missed. It now scores
+100%. Like the other `sast_<lang>` cases it was written with the fix, so it is
+a regression guard; the outside check is in `docs/scanning.md`. The
+dependency side of the same report (one finding per package, dev-only and
+browser-only judgement, end-of-life frameworks) needs OSV and is covered by
+`tests/test_deps_monorepo.py` instead.
+
+The baseline before it (14.10.2026, 18 cases, 99 issues) read 100% precision
+and 92.9% recall.
+
+That baseline's rise was the five `sast_web` false positives, all Bandit: two bare imports
 (`B403`, `B405`) and a container binding `0.0.0.0` (`B104`) are now skipped,
 and `random` for an avatar colour (`B311`) and parsing the service's own
 config (`B314`) are dropped after reading the code around them. The rules are
