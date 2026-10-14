@@ -18,6 +18,7 @@ from sqlalchemy.orm import selectinload
 from app.ai.engine import AIEngine
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.modes import get_mode
 from app.core.plans import get_budget
 from app.db.base import new_uuid
 from app.db.session import AsyncSessionLocal
@@ -173,11 +174,14 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
 
             # Workspace.plan does not exist yet; see create_scan_job.
             budget = get_budget(settings.default_plan)
+            # The mode picks which stages run; the budget caps each of them.
+            mode = get_mode(job.mode)
+            history_depth = budget.max_history_commits if mode.history else 1
 
             # Clone to sandbox
             clone_dir = Path(tempfile.mkdtemp(prefix="vemirix-", dir=settings.clone_base_dir))
             commit_hash = await _clone_repo(
-                clone_url, clone_dir, depth=budget.max_history_commits, branch=job.branch
+                clone_url, clone_dir, depth=history_depth, branch=job.branch
             )
             job.commit_hash = commit_hash
             await db.commit()
@@ -188,7 +192,8 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # every scanner honours exactly the same exclusions.
             ignore = IgnoreRules.for_repo(clone_dir)
             raw_findings = []
-            for scanner_cls in [SecretsScanner, DepsScanner, SASTScanner]:
+            scanners = [SecretsScanner, DepsScanner] + ([SASTScanner] if mode.sast else [])
+            for scanner_cls in scanners:
                 try:
                     scanner = scanner_cls(clone_dir, ignore=ignore)
                     raw_findings.extend(scanner.scan())
@@ -199,25 +204,27 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # Credentials removed from the code but still in old commits. The
             # tree scan's results say which values are still present, so those
             # are reported once, where they are now, not again from history.
-            try:
-                live = {
-                    f.extra["value_digest"] for f in raw_findings if "value_digest" in f.extra
-                }
-                history = GitHistorySecretsScanner(
-                    clone_dir, ignore=ignore,
-                    max_commits=budget.max_history_commits,
-                    timeout_seconds=budget.max_scanner_seconds,
-                    live_digests=live,
-                )
-                raw_findings.extend(history.scan())
-                logger.info("Scanner complete", scanner=history.name, count=len(raw_findings))
-            except Exception as e:
-                logger.warning("Scanner failed", scanner="secrets_history", error=str(e))
+            if mode.history:
+                try:
+                    live = {
+                        f.extra["value_digest"] for f in raw_findings if "value_digest" in f.extra
+                    }
+                    history = GitHistorySecretsScanner(
+                        clone_dir, ignore=ignore,
+                        max_commits=budget.max_history_commits,
+                        timeout_seconds=budget.max_scanner_seconds,
+                        live_digests=live,
+                    )
+                    raw_findings.extend(history.scan())
+                    logger.info("Scanner complete", scanner=history.name, count=len(raw_findings))
+                except Exception as e:
+                    logger.warning("Scanner failed", scanner="secrets_history", error=str(e))
 
             # The running deployment, if this repository has one and the
             # hostname is still verified. Re-checked here rather than trusted
             # from when it was configured: domains change hands.
-            raw_findings.extend(await _scan_deployment(db, repo))
+            if mode.deployment:
+                raw_findings.extend(await _scan_deployment(db, repo))
 
             # Normalize
             canonical: list[CanonicalFinding] = normalize(raw_findings)
@@ -228,6 +235,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # The triage agent reads the checkout, so this runs before cleanup.
             analysis = await engine.run(
                 canonical, repo_name=repo.full_name, repo_path=clone_dir, ignore=ignore,
+                use_ai=mode.ai,
             )
 
             # Store findings in DB: all of them, including ones triage

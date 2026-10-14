@@ -91,7 +91,7 @@
     {% if deployed_url %}
     <tr><th>Deployed at</th><td>{{ deployed_url|breakable }}</td></tr>
     {% endif %}
-    <tr><th>Scan mode</th><td>{{ (scan_mode or "safe")|capitalize }}</td></tr>
+    <tr><th>Scan mode</th><td>{{ (scan_mode or "standard")|capitalize }}</td></tr>
     {% if started_at %}
     <tr><th>Scan started</th><td>{{ started_at.strftime('%d %B %Y, %H:%M UTC') }}</td></tr>
     {% endif %}

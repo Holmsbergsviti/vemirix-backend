@@ -7,10 +7,13 @@ Purpose:
 from __future__ import annotations
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.api.deps import CurrentUser, DBDep
+from app.core.config import settings
 from app.core.errors import NotFoundError
+from app.core.modes import DEFAULT_MODE, MODES, unavailable_reason
+from app.core.plans import get_budget
 from app.models.scan_job import ScanStatus
 from app.services.scan_service import cancel_scan, create_scan_job, get_scan_job, list_findings
 
@@ -19,9 +22,26 @@ router = APIRouter(prefix="/scans", tags=["scans"])
 
 class CreateScanRequest(BaseModel):
     repo_id: str
-    mode: str = "safe"
+    # "quick", "standard" or "deep"; see GET /scans/modes.
+    mode: str = DEFAULT_MODE
     # Any branch of the repository; the default branch when omitted.
     branch: str | None = None
+
+    @field_validator("mode")
+    @classmethod
+    def _legacy_mode(cls, v: str) -> str:
+        # Clients written before modes existed send "safe", which ran what
+        # standard runs. "aggressive" is refused: it was never implemented.
+        return DEFAULT_MODE if v == "safe" else v
+
+
+class ScanModeOut(BaseModel):
+    mode: str
+    label: str
+    description: str
+    available: bool
+    # Why the mode cannot be used here; null when it can.
+    reason: str | None
 
 
 class ScanJobOut(BaseModel):
@@ -90,6 +110,20 @@ def _job_out(j) -> ScanJobOut:
         error_message=j.error_message,
         created_at=j.created_at.isoformat(),
     )
+
+
+@router.get("/modes", response_model=list[ScanModeOut])
+async def list_scan_modes(current_user: CurrentUser):
+    """The scan modes, and whether each can run on this deployment and plan."""
+    budget = get_budget(settings.default_plan)
+    out = []
+    for spec in MODES.values():
+        reason = unavailable_reason(spec, budget)
+        out.append(ScanModeOut(
+            mode=spec.name, label=spec.label, description=spec.description,
+            available=reason is None, reason=reason,
+        ))
+    return out
 
 
 @router.post("", response_model=ScanJobOut, status_code=202)

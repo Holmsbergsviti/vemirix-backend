@@ -42,7 +42,7 @@ def _job() -> ScanJob:
         owner="octo", name="hello", full_name="octo/hello",
         is_private=False, default_branch="main",
     )
-    job = ScanJob(id="job-1", repo_id="repo-1", status="succeeded", mode="safe", risk_score=72)
+    job = ScanJob(id="job-1", repo_id="repo-1", status="succeeded", mode="standard", risk_score=72)
     job.repo = repo
     job.commit_hash = "abcdef1234"
     job.branch = "main"
@@ -120,7 +120,7 @@ async def _succeeded_scan(db_session, workspace, *, pdf_path=None):
     await db_session.flush()
 
     job = ScanJob(
-        id=new_uuid(), repo_id=repo.id, status="succeeded", mode="safe",
+        id=new_uuid(), repo_id=repo.id, status="succeeded", mode="standard",
         risk_score=81, score_version=2, findings_count=1, critical_count=1,
         commit_hash="8c41f0a", branch="main", pdf_path=pdf_path,
     )
@@ -191,7 +191,7 @@ async def test_report_refuses_a_scan_that_has_not_succeeded(
     )
     db_session.add(repo)
     await db_session.flush()
-    job = ScanJob(id=new_uuid(), repo_id=repo.id, status="running", mode="safe")
+    job = ScanJob(id=new_uuid(), repo_id=repo.id, status="running", mode="standard")
     db_session.add(job)
     await db_session.commit()
 
@@ -233,7 +233,7 @@ def test_report_describes_the_project():
 
     assert ctx["repo_description"] == "Billing service for the merchant portal."
     assert ctx["repo_private"] is False
-    assert ctx["scan_mode"] == "safe"
+    assert ctx["scan_mode"] == "standard"
 
     html = _render_html(ctx)
     assert "Project overview" in html
@@ -254,7 +254,7 @@ def test_a_scan_with_nothing_optional_still_renders():
         owner="octo", name="empty", full_name="octo/empty",
         is_private=True, default_branch="main",
     )
-    job = ScanJob(id="job-2", repo_id="repo-2", status="succeeded", mode="safe", risk_score=0)
+    job = ScanJob(id="job-2", repo_id="repo-2", status="succeeded", mode="standard", risk_score=0)
     job.repo = repo
     job.findings = []
 
