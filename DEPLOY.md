@@ -86,7 +86,7 @@ actual service names if you renamed them).
 | `GITHUB_CLIENT_SECRET` | *(from your GitHub OAuth app)* |
 | `OPENAI_API_KEY` | *(optional)* |
 | `ANTHROPIC_API_KEY` | *(optional)* |
-| `AI_DEFAULT_PROVIDER` | `openai` (or `anthropic`) |
+| `AI_DEFAULT_PROVIDER` | `openai`, `anthropic`, or `ollama` (free local model, see below) |
 | `STORAGE_BACKEND` | `local` for a first smoke test, or `s3` (step 6) |
 
 **`vemirix-worker` — Variables:** the same as above **except** set
@@ -224,3 +224,38 @@ scanners + AI, stores findings, and generates the PDF.
   switch to R2 (step 6).
 - **GitHub login fails:** the OAuth callback URL must exactly match
   `<API URL>/api/v1/auth/github/callback`.
+
+
+## Free AI with a local model (Ollama)
+
+The AI features, including the triage agent, can run on a free open model
+through [Ollama](https://ollama.com) instead of a paid API. Nothing is sent
+to a third party. Quality is lower than a frontier model, and a CPU-only
+machine is slow (minutes per scan), but it costs nothing per token.
+
+Set on **both** the api and worker services:
+
+| Variable | Value |
+|---|---|
+| `AI_DEFAULT_PROVIDER` | `ollama` |
+| `OLLAMA_BASE_URL` | where the worker reaches Ollama, ending in `/v1` |
+| `OLLAMA_MODEL` | `qwen2.5-coder:7b` (needs tool calling; `qwen3:8b` and `llama3.1:8b` also work) |
+| `AI_TRIAGE_MODEL_PROFILE` | `fast` |
+
+**Locally (docker compose):** `docker compose -f docker_compose.yml --profile local-ai up`
+starts an `ollama` service and pulls the model; the default
+`OLLAMA_BASE_URL=http://ollama:11434/v1` already points at it.
+
+**On Railway:** add a service from the Docker image `ollama/ollama`, attach a
+volume at `/root/.ollama`, set `OLLAMA_CONTEXT_LENGTH=32768` on it (the
+default context is small and silently cuts long prompts), and set its start
+command to
+`/bin/sh -c "ollama serve & sleep 3 && ollama pull qwen2.5-coder:7b && wait"`.
+Then set `OLLAMA_BASE_URL=http://<service-name>.railway.internal:11434/v1` on
+the worker. The model is free; the service's RAM (about 8 GB) and CPU are
+billed like any other Railway service.
+
+**On your own computer:** install Ollama, run `ollama pull qwen2.5-coder:7b`,
+start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`, and point `OLLAMA_BASE_URL` at it. A hosted worker cannot reach your
+computer's `localhost`; it needs a tunnel (for example Cloudflare Tunnel) to
+port 11434. Protect that URL: Ollama has no authentication of its own.

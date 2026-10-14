@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from app.ai.providers.anthropic import AnthropicProvider
 from app.ai.providers.base import LLMProvider
-from app.ai.providers.openai import OpenAIProvider
+from app.ai.providers.openai import OllamaProvider, OpenAIProvider
 from app.core.config import settings
 from app.core.logging import get_logger
 
@@ -18,6 +18,7 @@ logger = get_logger(__name__)
 _PROVIDERS: dict[str, type[LLMProvider]] = {
     "openai": OpenAIProvider,
     "anthropic": AnthropicProvider,
+    "ollama": OllamaProvider,
 }
 
 
@@ -25,7 +26,7 @@ def get_provider(preferred: str | None = None) -> LLMProvider:
     """Return an initialized LLM provider.
 
     Args:
-        preferred: Provider name override ("openai" or "anthropic").
+        preferred: Provider name override ("openai", "anthropic" or "ollama").
                    Falls back to settings.ai_default_provider.
     """
     name = preferred or settings.ai_default_provider
@@ -38,7 +39,12 @@ def get_provider(preferred: str | None = None) -> LLMProvider:
 
 
 def get_fallback_provider(primary: str) -> LLMProvider | None:
-    """Return the fallback provider when the primary fails."""
+    """
+    Return the fallback provider when the primary fails.
+
+    A local model has none: falling back to a paid API would spend money
+    the operator chose not to, and send code off the machine.
+    """
     fallback_map = {"openai": "anthropic", "anthropic": "openai"}
     fallback_name = fallback_map.get(primary)
     if fallback_name:

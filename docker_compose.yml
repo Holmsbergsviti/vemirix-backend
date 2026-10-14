@@ -64,6 +64,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       AI_DEFAULT_PROVIDER: ${AI_DEFAULT_PROVIDER:-openai}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434/v1}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5-coder:7b}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       S3_BUCKET_NAME: ${S3_BUCKET_NAME:-}
       S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
@@ -98,6 +100,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       AI_DEFAULT_PROVIDER: ${AI_DEFAULT_PROVIDER:-openai}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434/v1}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5-coder:7b}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       S3_BUCKET_NAME: ${S3_BUCKET_NAME:-}
       S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
@@ -112,7 +116,28 @@ services:
       redis:
         condition: service_healthy
 
+  # ── Local AI (optional, free) ──────────────────────────────────────────────
+  # Start with: docker compose -f docker_compose.yml --profile local-ai up
+  # and set AI_DEFAULT_PROVIDER=ollama. Pulls the model on first start
+  # (about 5 GB for qwen2.5-coder:7b); needs roughly 8 GB of free RAM.
+  ollama:
+    image: ollama/ollama
+    profiles: ["local-ai"]
+    restart: unless-stopped
+    environment:
+      # Ollama's default context is a few thousand tokens and cuts longer
+      # prompts silently; the triage agent sends whole functions.
+      OLLAMA_CONTEXT_LENGTH: "32768"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - ollama serve & sleep 3 && ollama pull ${OLLAMA_MODEL:-qwen2.5-coder:7b} && wait
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"
+
 volumes:
+  ollama_models:
   postgres_data:
   redis_data:
   clone_sandbox:
