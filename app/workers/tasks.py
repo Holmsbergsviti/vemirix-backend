@@ -38,9 +38,11 @@ from app.services.storage_service import is_s3_backend, upload_pdf
 logger = get_logger(__name__)
 
 
-async def _clone_repo(clone_url: str, target_dir: Path, depth: int = 1) -> str:
+async def _clone_repo(
+    clone_url: str, target_dir: Path, depth: int = 1, branch: str | None = None
+) -> str:
     """
-    Clone the repo and return the HEAD commit hash.
+    Clone the repo (at `branch`, or its default branch) and return the HEAD commit hash.
 
     `depth` is how many commits of history to fetch: the git-history secrets
     scan reads exactly that window, so the plan's history budget is also what
@@ -49,9 +51,12 @@ async def _clone_repo(clone_url: str, target_dir: Path, depth: int = 1) -> str:
     import asyncio
     import subprocess
 
+    # The branch name was validated when the job was created; `--` still keeps
+    # the URL and directory from ever being read as options.
+    branch_args = [f"--branch={branch}"] if branch else []
     proc = await asyncio.create_subprocess_exec(
         "git", "clone", f"--depth={max(depth, 1)}", "--single-branch", "--no-tags",
-        clone_url, str(target_dir),
+        *branch_args, "--", clone_url, str(target_dir),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     _, stderr = await proc.communicate()
@@ -171,7 +176,9 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
 
             # Clone to sandbox
             clone_dir = Path(tempfile.mkdtemp(prefix="vemirix-", dir=settings.clone_base_dir))
-            commit_hash = await _clone_repo(clone_url, clone_dir, depth=budget.max_history_commits)
+            commit_hash = await _clone_repo(
+                clone_url, clone_dir, depth=budget.max_history_commits, branch=job.branch
+            )
             job.commit_hash = commit_hash
             await db.commit()
             logger.info("Repo cloned", job_id=scan_job_id, commit=commit_hash)

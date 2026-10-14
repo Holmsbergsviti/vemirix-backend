@@ -7,6 +7,8 @@ Purpose:
 """
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import httpx
 
 from app.core.config import settings
@@ -80,6 +82,35 @@ class GitHubService:
         )
         resp.raise_for_status()
         return resp.json()
+
+    async def list_branches(
+        self, access_token: str, owner: str, repo: str, max_pages: int = 3
+    ) -> list[dict]:
+        """Branches of a repository, up to `max_pages` pages of 100."""
+        branches: list[dict] = []
+        for page in range(1, max_pages + 1):
+            resp = await self._client.get(
+                f"/repos/{owner}/{repo}/branches",
+                params={"per_page": 100, "page": page},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            resp.raise_for_status()
+            batch = resp.json()
+            branches.extend(batch)
+            if len(batch) < 100:
+                break
+        return branches
+
+    async def branch_exists(self, access_token: str, owner: str, repo: str, branch: str) -> bool:
+        """True if the branch exists. Raises on anything but a clear yes or no."""
+        resp = await self._client.get(
+            f"/repos/{owner}/{repo}/branches/{quote(branch, safe='')}",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        if resp.status_code == 404:
+            return False
+        resp.raise_for_status()
+        return True
 
     async def get_clone_url(self, access_token: str, owner: str, repo: str) -> str:
         """Returns an authenticated HTTPS clone URL."""

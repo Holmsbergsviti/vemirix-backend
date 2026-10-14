@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.domains import router as domains_router
 from app.api.v1.endpoints.github import router as github_router
+from app.api.v1.endpoints.invites import router as invites_router
 from app.api.v1.endpoints.repos import router as repos_router
 from app.api.v1.endpoints.scans import router as scans_router
 from app.api.v1.endpoints.usage import router as usage_router
@@ -21,6 +22,7 @@ v1_router.include_router(auth_router)
 v1_router.include_router(github_router)
 v1_router.include_router(users_router)
 v1_router.include_router(workspaces_router)
+v1_router.include_router(invites_router)
 v1_router.include_router(repos_router)
 v1_router.include_router(domains_router)
 v1_router.include_router(scans_router)

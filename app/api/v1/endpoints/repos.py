@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from app.api.deps import CurrentUser, DBDep
 from app.services.repo_service import attach_repo, detach_repo, get_repo, list_repos
-from app.services.scan_service import list_scan_jobs
+from app.services.scan_service import list_branches, list_scan_jobs
 from app.services.web.ownership import set_deployed_url
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/repos", tags=["repos"])
@@ -75,6 +75,12 @@ def _repo_out(r) -> RepoOut:
     )
 
 
+class BranchOut(BaseModel):
+    name: str
+    protected: bool
+    is_default: bool
+
+
 class SetDeploymentRequest(BaseModel):
     """`null` clears the deployment; a hostname or URL sets it."""
 
@@ -127,6 +133,19 @@ async def detach_workspace_repo(
     workspace_id: str, repo_id: str, current_user: CurrentUser, db: DBDep
 ):
     await detach_repo(db, workspace_id, repo_id, current_user.id)
+
+
+@router.get("/{repo_id}/branches", response_model=list[BranchOut])
+async def get_repo_branches(
+    workspace_id: str, repo_id: str, current_user: CurrentUser, db: DBDep
+):
+    """Branches that can be scanned, default branch first. Read live from GitHub."""
+    await get_repo(db, workspace_id, repo_id, current_user.id)
+    repo, branches = await list_branches(db, repo_id, current_user.id)
+    return [
+        BranchOut(name=b["name"], protected=b["protected"], is_default=b["name"] == repo.default_branch)
+        for b in branches
+    ]
 
 
 @router.get("/{repo_id}/scans", response_model=list[ScanJobOut])

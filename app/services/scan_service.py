@@ -9,6 +9,7 @@ Purpose:
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
@@ -16,7 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
-from app.core.errors import ForbiddenError, NotFoundError, PlanLimitError, RateLimitError
+from app.core.errors import (
+    ForbiddenError,
+    NotFoundError,
+    PlanLimitError,
+    RateLimitError,
+    ValidationError,
+)
 from app.core.logging import get_logger
 from app.core.plans import ScanBudget, get_budget
 from app.db.base import new_uuid
@@ -42,6 +49,64 @@ async def _assert_repo_access(db: AsyncSession, repo_id: str, user_id: str) -> R
     if not member:
         raise ForbiddenError("You do not have access to this repository.")
     return repo
+
+
+# ── Branches ───────────────────────────────────────────────────────────────
+
+# The characters git allows in a branch name that are also safe to hand to
+# `git clone --branch` and to put in a URL path. Stricter than git itself.
+_BRANCH_CHARS = re.compile(r"^[A-Za-z0-9._/+-]+$")
+
+
+def validate_branch_name(branch: str) -> str:
+    """Return the branch name, or refuse one git would reject or that could pose as an option."""
+    name = branch.strip()
+    if (
+        not name
+        or len(name) > 200
+        or not _BRANCH_CHARS.match(name)
+        or name.startswith(("-", "/", "."))
+        or name.endswith(("/", ".", ".lock"))
+        or ".." in name
+        or "//" in name
+        or "/." in name
+    ):
+        raise ValidationError(f"{branch!r} is not a valid branch name.")
+    return name
+
+
+async def list_branches(db: AsyncSession, repo_id: str, user_id: str) -> tuple[Repo, list[dict]]:
+    """The repository's branches from GitHub, default branch first."""
+    repo = await _assert_repo_access(db, repo_id, user_id)
+    token = await _resolve_github_token(db, repo.workspace_id)
+    if not token:
+        raise NotFoundError("No workspace member has a GitHub account connected.")
+    async with GitHubService() as gh:
+        branches = await gh.list_branches(token, repo.owner, repo.name)
+    names = [b["name"] for b in branches if b.get("name")]
+    protected = {b["name"] for b in branches if b.get("protected")}
+    names.sort(key=lambda n: (n != repo.default_branch, n.lower()))
+    return repo, [{"name": n, "protected": n in protected} for n in names]
+
+
+async def _assert_branch_exists(db: AsyncSession, repo: Repo, branch: str) -> None:
+    """
+    Refuse a branch GitHub says does not exist, before anything is queued.
+
+    Fail-open for the same reason as the size check: if GitHub cannot be asked,
+    the clone will report a missing branch clearly enough.
+    """
+    token = await _resolve_github_token(db, repo.workspace_id)
+    if not token:
+        return
+    try:
+        async with GitHubService() as gh:
+            exists = await gh.branch_exists(token, repo.owner, repo.name, branch)
+    except Exception as e:  # noqa: BLE001 — any failure here must not block the scan
+        logger.warning("Could not check branch; allowing scan", repo_id=repo.id, error=str(e))
+        return
+    if not exists:
+        raise NotFoundError(f"{repo.full_name} has no branch named {branch!r}.")
 
 
 # ── Admission control ──────────────────────────────────────────────────────
@@ -158,8 +223,10 @@ async def create_scan_job(
     repo_id: str,
     user_id: str,
     mode: str = "safe",
+    branch: str | None = None,
 ) -> ScanJob:
     repo = await _assert_repo_access(db, repo_id, user_id)
+    branch = validate_branch_name(branch) if branch else repo.default_branch
 
     # Workspace.plan does not exist yet, so every workspace gets the configured
     # default. When the column lands this becomes `workspace.plan`.
@@ -167,6 +234,8 @@ async def create_scan_job(
 
     await _enforce_concurrency(db, repo)
     await _enforce_repo_size(db, repo, budget)
+    if branch != repo.default_branch:
+        await _assert_branch_exists(db, repo, branch)
 
     job = ScanJob(
         id=new_uuid(),
@@ -174,7 +243,7 @@ async def create_scan_job(
         triggered_by=user_id,
         status=ScanStatus.QUEUED,
         mode=mode,
-        branch=repo.default_branch,
+        branch=branch,
     )
     db.add(job)
     await db.flush()
@@ -187,7 +256,9 @@ async def create_scan_job(
         logger.error("Failed to enqueue scan", job_id=job.id, error=str(e))
         # Still return the job — operator can retry via queue
 
-    logger.info("Scan job created", job_id=job.id, repo_id=repo_id, plan=budget.plan)
+    logger.info(
+        "Scan job created", job_id=job.id, repo_id=repo_id, branch=branch, plan=budget.plan
+    )
     return job
 
 

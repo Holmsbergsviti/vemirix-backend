@@ -7,9 +7,10 @@ Purpose:
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, Enum, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, new_uuid
@@ -81,3 +82,33 @@ class WorkspaceMember(Base, TimestampMixin):
 
     workspace: Mapped[Workspace] = relationship("Workspace", back_populates="members")
     user: Mapped[User] = relationship("User", back_populates="workspace_memberships")
+
+
+class WorkspaceInvite(Base, TimestampMixin):
+    """
+    A pending invitation for someone who has no account yet.
+
+    Accepted by opening a link that carries the token. Only a hash of the
+    token is stored, so the table cannot be read back into working links.
+    The email is who it was meant for, shown to the inviter; it is not proof
+    of anything, because sign-up does not verify email addresses. The link
+    itself is the credential, and it is single-use and expires.
+    """
+
+    __tablename__ = "workspace_invites"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="member")
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    invited_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accepted_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )

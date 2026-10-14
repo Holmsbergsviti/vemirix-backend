@@ -20,6 +20,8 @@ router = APIRouter(prefix="/scans", tags=["scans"])
 class CreateScanRequest(BaseModel):
     repo_id: str
     mode: str = "safe"
+    # Any branch of the repository; the default branch when omitted.
+    branch: str | None = None
 
 
 class ScanJobOut(BaseModel):
@@ -92,7 +94,7 @@ def _job_out(j) -> ScanJobOut:
 
 @router.post("", response_model=ScanJobOut, status_code=202)
 async def create_scan(body: CreateScanRequest, current_user: CurrentUser, db: DBDep):
-    job = await create_scan_job(db, body.repo_id, current_user.id, body.mode)
+    job = await create_scan_job(db, body.repo_id, current_user.id, body.mode, body.branch)
     return _job_out(job)
 
 

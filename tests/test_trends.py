@@ -61,7 +61,7 @@ def test_no_scans_gives_empty_days():
 
 
 @pytest.mark.asyncio
-async def test_trend_endpoint_ignores_failed_scans(
+async def test_trend_endpoint_ignores_failed_and_feature_branch_scans(
     client: AsyncClient, auth_headers, test_workspace, db_session
 ):
     from app.db.base import new_uuid
@@ -76,9 +76,14 @@ async def test_trend_endpoint_ignores_failed_scans(
     db_session.add(repo)
     await db_session.flush()
     now = datetime.now(UTC)
-    for days_ago, status, crit in [(5, "succeeded", 4), (2, "succeeded", 1), (1, "failed", 0)]:
+    # The feature-branch scan is the newest succeeded one, and must not count:
+    # the line is about what is on the default branch.
+    for days_ago, status, crit, branch in [
+        (5, "succeeded", 4, "main"), (2, "succeeded", 1, None), (1, "failed", 0, "main"),
+        (1, "succeeded", 9, "feature/x"),
+    ]:
         db_session.add(ScanJob(
-            id=new_uuid(), repo_id=repo.id, status=status, mode="safe",
+            id=new_uuid(), repo_id=repo.id, status=status, mode="safe", branch=branch,
             risk_score=90 if crit else None, score_version=2,
             findings_count=crit, critical_count=crit,
             finished_at=now - timedelta(days=days_ago),

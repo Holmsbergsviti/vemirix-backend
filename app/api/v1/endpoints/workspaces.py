@@ -17,6 +17,7 @@ from app.core.errors import ConflictError, NotFoundError
 from app.db.base import new_uuid
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember
+from app.services import invite_service
 from app.services.trend_service import MAX_DAYS, workspace_trend
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -40,6 +41,36 @@ class MemberOut(BaseModel):
 class InviteMemberRequest(BaseModel):
     user_email: str
     role: str = Field(default="member", pattern="^(admin|member)$")
+
+
+class CreateInviteRequest(BaseModel):
+    email: str
+    role: str = Field(default="member", pattern="^(admin|member)$")
+
+
+class InviteOut(BaseModel):
+    id: str
+    email: str
+    role: str
+    created_at: str
+    expires_at: str
+    # The link to send. Only returned when the invitation is created.
+    url: str | None = None
+
+
+class InviteResultOut(BaseModel):
+    """`member` when the person already had an account and was added; `invite` otherwise."""
+
+    member: MemberOut | None = None
+    invite: InviteOut | None = None
+
+
+def _invite_out(i, url: str | None = None) -> InviteOut:
+    return InviteOut(
+        id=i.id, email=i.email, role=i.role,
+        created_at=i.created_at.isoformat() if i.created_at else "",
+        expires_at=i.expires_at.isoformat(), url=url,
+    )
 
 
 class UpdateRoleRequest(BaseModel):
@@ -194,6 +225,44 @@ async def update_member_role(
         user_id=user_id, email=user.email if user else None,
         display_name=user.display_name if user else None, role=body.role
     )
+
+
+@router.delete("/{workspace_id}/members/{user_id}", status_code=204)
+async def remove_member(workspace_id: str, user_id: str, current_user: CurrentUser, db: DBDep):
+    """Remove a member (owner or admin), or leave the workspace (yourself)."""
+    await invite_service.remove_member(db, workspace_id, user_id, current_user.id)
+
+
+@router.post("/{workspace_id}/invites", response_model=InviteResultOut, status_code=201)
+async def create_invite(
+    workspace_id: str, body: CreateInviteRequest, current_user: CurrentUser, db: DBDep
+):
+    """
+    Invite someone by email. Owner or admin only.
+
+    Someone who already has an account is added at once. Anyone else gets a
+    pending invitation, and the response carries the link to send them.
+    """
+    result = await invite_service.invite(db, workspace_id, body.email, body.role, current_user.id)
+    if result.member:
+        user = await db.get(User, result.member.user_id)
+        return InviteResultOut(member=MemberOut(
+            user_id=result.member.user_id, email=user.email if user else None,
+            display_name=user.display_name if user else None, role=result.member.role,
+        ))
+    await db.refresh(result.invite)
+    return InviteResultOut(invite=_invite_out(result.invite, result.url))
+
+
+@router.get("/{workspace_id}/invites", response_model=list[InviteOut])
+async def list_invites(workspace_id: str, current_user: CurrentUser, db: DBDep):
+    """Invitations not yet accepted and not expired. Owner or admin only."""
+    return [_invite_out(i) for i in await invite_service.list_pending(db, workspace_id, current_user.id)]
+
+
+@router.delete("/{workspace_id}/invites/{invite_id}", status_code=204)
+async def revoke_invite(workspace_id: str, invite_id: str, current_user: CurrentUser, db: DBDep):
+    await invite_service.revoke(db, workspace_id, invite_id, current_user.id)
 
 
 @router.get("/{workspace_id}/trends", response_model=list[TrendPointOut])
