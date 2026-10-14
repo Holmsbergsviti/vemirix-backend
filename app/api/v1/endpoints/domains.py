@@ -15,9 +15,11 @@ from fastapi import APIRouter, status
 from pydantic import BaseModel
 
 from app.api.deps import CurrentUser, DBDep
-from app.models.verified_domain import VERIFICATION_TTL, VerifiedDomain
+from app.models.verified_domain import VERIFICATION_TTL, VerificationMethod, VerifiedDomain
 from app.services.web.ownership import (
     challenge_instructions,
+    delete_domain,
+    domain_status,
     get_domain,
     get_or_create_challenge,
     list_domains,
@@ -34,9 +36,15 @@ class AddDomainRequest(BaseModel):
 class DomainOut(BaseModel):
     id: str
     hostname: str
+    # pending | verified | expired | failed. See ownership.domain_status.
+    status: str
+    # Kept for older clients: status == "verified".
     verified: bool
     method: str | None
+    # A DNS proof covers every subdomain too.
+    covers_subdomains: bool
     verified_at: str | None
+    expires_at: str | None
     last_checked_at: str | None
     last_error: str | None
     expires_in_days: int
@@ -44,12 +52,18 @@ class DomainOut(BaseModel):
 
 
 def _out(record: VerifiedDomain) -> DomainOut:
+    state = domain_status(record)
     return DomainOut(
         id=record.id,
         hostname=record.hostname,
-        verified=record.is_current,
+        status=state,
+        verified=state == "verified",
         method=record.method,
+        covers_subdomains=state == "verified" and record.method == VerificationMethod.DNS_TXT,
         verified_at=record.verified_at.isoformat() if record.verified_at else None,
+        expires_at=(
+            (record.verified_at + VERIFICATION_TTL).isoformat() if record.verified_at else None
+        ),
         last_checked_at=record.last_checked_at.isoformat() if record.last_checked_at else None,
         last_error=record.last_error,
         expires_in_days=VERIFICATION_TTL.days,
@@ -83,3 +97,12 @@ async def check_domain(
     """Check the challenge now. Safe to call repeatedly while DNS propagates."""
     record = await get_domain(db, domain_id, workspace_id, current_user.id)
     return _out(await verify_domain(db, record))
+
+
+@router.delete("/{domain_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_domain(
+    workspace_id: str, domain_id: str, current_user: CurrentUser, db: DBDep
+):
+    """Forget a hostname. Repositories deployed there stop getting web checks."""
+    record = await get_domain(db, domain_id, workspace_id, current_user.id)
+    await delete_domain(db, record)

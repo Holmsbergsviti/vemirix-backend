@@ -13,6 +13,9 @@ How a day is counted:
 - The day's counts are the sums of those scans' severity counts: what was
   open across the workspace at the end of that day, as far as the scanners
   knew.
+- Only scans of the repository's default branch count. A scan of a feature
+  branch says what that branch would ship, not what is live, so it must not
+  move the workspace's line.
 
 Why counts lead and the score follows:
 - `app/ai/risk_score.py` saturates on purpose (forty criticals and four both
@@ -26,7 +29,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.repo import Repo
@@ -121,6 +124,7 @@ async def workspace_trend(
             Repo.workspace_id == workspace_id,
             Repo.is_active.is_(True),
             ScanJob.status == ScanStatus.SUCCEEDED,
+            or_(ScanJob.branch.is_(None), ScanJob.branch == Repo.default_branch),
         )
     )
     scans = [

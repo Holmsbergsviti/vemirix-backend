@@ -31,6 +31,7 @@ VERIFICATION_TTL = timedelta(days=30)
 class VerificationMethod:
     DNS_TXT = "dns_txt"
     HTTP_FILE = "http_file"
+    HTML_META = "html_meta"
 
 
 class VerifiedDomain(Base, TimestampMixin):
@@ -50,7 +51,7 @@ class VerifiedDomain(Base, TimestampMixin):
     token: Mapped[str] = mapped_column(String(64), nullable=False)
 
     method: Mapped[str | None] = mapped_column(
-        Enum("dns_txt", "http_file", name="verification_method"), nullable=True
+        Enum("dns_txt", "http_file", "html_meta", name="verification_method"), nullable=True
     )
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
