@@ -313,6 +313,197 @@ def parse_pom_xml(text: str) -> tuple[dict[str, str], set[str]]:
     return pinned, loose
 
 
+# ── Gradle (Maven coordinates) ─────────────────────────────────────────────
+#
+# Gradle resolves from Maven repositories, so its packages are OSV "Maven"
+# packages named `group:artifact`, the same as pom.xml's.
+
+# Configurations that only compile or run tests, or only feed the compiler.
+# Nothing in them ships with the application.
+# Matched as camel-case words: `testRuntimeClasspath`, `debugUnitTestRuntimeClasspath`,
+# `androidTestImplementation`; not `latestRuntime`.
+_GRADLE_DEV_CONFIG = re.compile(r"^test|Test(?=[A-Z]|$)|^annotationProcessor|^kapt|^ksp")
+
+
+def _gradle_is_dev(configurations: set[str]) -> bool:
+    return bool(configurations) and all(_GRADLE_DEV_CONFIG.search(c) for c in configurations)
+
+
+def parse_gradle_lockfile_configs(text: str) -> dict[str, tuple[str, set[str]]]:
+    """
+    `gradle.lockfile`, one resolved module per line:
+
+        com.fasterxml.jackson.core:jackson-databind:2.13.0=compileClasspath,runtimeClasspath
+        empty=annotationProcessor
+
+    Returns {group:artifact: (version, configurations)}. When a module is
+    locked at two versions (one per configuration), the shipped one is kept.
+    """
+    out: dict[str, tuple[str, set[str]]] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        coordinate, _, configs = line.partition("=")
+        parts = coordinate.split(":")
+        if len(parts) != 3 or not all(parts):
+            continue  # `empty=...` and anything malformed
+        name, version = f"{parts[0]}:{parts[1]}", parts[2]
+        configurations = {c.strip() for c in configs.split(",") if c.strip()}
+        if name in out:
+            kept, seen = out[name]
+            if _gradle_is_dev(seen) and not _gradle_is_dev(configurations):
+                kept = version
+            configurations |= seen
+            version = kept
+        out[name] = (version, configurations)
+    return out
+
+
+def parse_gradle_lockfile(text: str) -> dict[str, str]:
+    return {name: version for name, (version, _) in parse_gradle_lockfile_configs(text).items()}
+
+
+# `implementation("g:a:1.2")`, `api 'g:a:1.2'`, `testImplementation(group: "g", name: "a", version: "1.2")`.
+_GRADLE_STRING_DEP = re.compile(
+    r"""^\s*(?P<conf>[A-Za-z]\w*)\s*\(?\s*(?:platform\s*\(\s*|enforcedPlatform\s*\(\s*)?"""
+    r"""(?P<q>["'])(?P<group>[\w.\-]+):(?P<artifact>[\w.\-]+)(?::(?P<version>[^"':@]+))?(?:[:@][^"']*)?(?P=q)""",
+    re.MULTILINE,
+)
+_GRADLE_MAP_DEP = re.compile(
+    r"""^\s*(?P<conf>[A-Za-z]\w*)\s*\(?\s*group\s*[:=]\s*["'](?P<group>[\w.\-]+)["']\s*,\s*"""
+    r"""name\s*[:=]\s*["'](?P<artifact>[\w.\-]+)["']"""
+    r"""(?:\s*,\s*version\s*[:=]\s*["'](?P<version>[^"']+)["'])?""",
+    re.MULTILINE,
+)
+# `val ktorVersion = "2.3.0"`, `def springVersion = '5.3.20'`, `ext.kotlin_version = '1.9.0'`,
+# `set("jacksonVersion", "2.15.0")` is left alone: too many shapes to guess.
+_GRADLE_VARIABLE = re.compile(
+    r"""^\s*(?:val|var|def|ext\.|extra\[")?\s*["']?(?P<name>\w+)["']?\]?\s*(?::\s*String\s*)?=\s*["'](?P<value>[\w.\-]+)["']""",
+    re.MULTILINE,
+)
+_GRADLE_INTERPOLATION = re.compile(r"^\$\{?(\w+)\}?$")
+_SPRING_BOOT_PLUGIN = re.compile(
+    r"""id\s*\(?\s*["']org\.springframework\.boot["']\s*\)?\s*version\s*\(?\s*["']([\w.\-]+)["']"""
+)
+# Gradle configuration names are lower camel case; these are not dependencies.
+_GRADLE_NOT_CONFIGS = {"id", "classpath", "plugin", "apply", "include", "mavenBom", "kotlin"}
+_EXACT_VERSION = re.compile(r"^\d+(\.\d+)*([.\-+][\w.\-]+)?$")
+
+
+def parse_build_gradle_scoped(text: str) -> tuple[dict[str, str], set[str], set[str], set[str]]:
+    """
+    `build.gradle` and `build.gradle.kts`: dependencies written as literals.
+
+    Returns (pinned, unresolved, runtime names, dev-only names). A version from
+    a variable defined in the same file is resolved; one from
+    gradle.properties, a BOM, a version catalog or a dynamic range (`1.+`,
+    `[1.0,2.0)`) is reported as unresolved rather than guessed. The Spring
+    Boot plugin's version is the version of every Spring Boot artifact it
+    manages, so versionless `org.springframework.boot:*` dependencies take it.
+    """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+    variables = {m.group("name"): m.group("value") for m in _GRADLE_VARIABLE.finditer(text)}
+    boot = _SPRING_BOOT_PLUGIN.search(text)
+    boot_version = boot.group(1) if boot else None
+
+    pinned: dict[str, str] = {}
+    loose: set[str] = set()
+    configs: dict[str, set[str]] = {}
+    if boot_version:
+        pinned["org.springframework.boot:spring-boot"] = boot_version
+
+    for pattern in (_GRADLE_STRING_DEP, _GRADLE_MAP_DEP):
+        for m in pattern.finditer(text):
+            conf = m.group("conf")
+            if conf in _GRADLE_NOT_CONFIGS:
+                continue
+            name = f"{m.group('group')}:{m.group('artifact')}"
+            version = (m.group("version") or "").strip()
+            interpolated = _GRADLE_INTERPOLATION.match(version)
+            if interpolated:
+                version = variables.get(interpolated.group(1), "")
+            if not version and boot_version and name.startswith("org.springframework.boot:"):
+                version = boot_version
+            configs.setdefault(name, set()).add(conf)
+            if version and _EXACT_VERSION.match(version):
+                pinned[name] = version
+            else:
+                loose.add(name)
+
+    loose -= set(pinned)
+    dev = {n for n, c in configs.items() if _gradle_is_dev(c)}
+    runtime = set(configs) - dev
+    if boot_version:
+        runtime.add("org.springframework.boot:spring-boot")
+    return pinned, loose, runtime, dev
+
+
+def parse_build_gradle(text: str) -> tuple[dict[str, str], set[str]]:
+    pinned, loose, _, _ = parse_build_gradle_scoped(text)
+    return pinned, loose
+
+
+def gradle_scopes(path: Path) -> tuple[set[str], set[str]]:
+    """(names something ships, names only tests or the compiler use) for a Gradle file."""
+    name = path.name.lower()
+    try:
+        if name == "gradle.lockfile":
+            locked = parse_gradle_lockfile_configs(_read(path))
+            dev = {n for n, (_, c) in locked.items() if _gradle_is_dev(c)}
+            return set(locked) - dev, dev
+        if name in ("build.gradle", "build.gradle.kts"):
+            _, _, runtime, dev = parse_build_gradle_scoped(_read(path))
+            return runtime, dev
+    except Exception:
+        pass
+    return set(), set()
+
+
+def parse_version_catalog(text: str) -> tuple[dict[str, str], set[str]]:
+    """
+    `gradle/libs.versions.toml`, the version catalog most new Gradle builds use:
+
+        [versions]
+        ktor = "2.3.0"
+        [libraries]
+        ktor-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor" }
+        okhttp = "com.squareup.okhttp3:okhttp:4.12.0"
+    """
+    try:
+        data = tomllib.loads(text)
+    except Exception:
+        return {}, set()
+    versions = data.get("versions", {}) or {}
+    pinned: dict[str, str] = {}
+    loose: set[str] = set()
+    for spec in (data.get("libraries", {}) or {}).values():
+        if isinstance(spec, str):
+            parts = spec.split(":")
+            name, version = (f"{parts[0]}:{parts[1]}", parts[2] if len(parts) > 2 else "") if len(parts) >= 2 else ("", "")
+        elif isinstance(spec, dict):
+            module = spec.get("module") or (
+                f"{spec['group']}:{spec['name']}" if spec.get("group") and spec.get("name") else "")
+            name = str(module)
+            version = spec.get("version", "")
+            if isinstance(version, dict):
+                ref = version.get("ref")
+                version = versions.get(ref, "") if ref else version.get("strictly") or version.get("require", "")
+            if isinstance(version, dict):  # [versions] entry written as a rich version
+                version = version.get("strictly") or version.get("require", "")
+        else:
+            continue
+        if not name or name.count(":") != 1:
+            continue
+        version = str(version or "")
+        if _EXACT_VERSION.match(version):
+            pinned[name] = version
+        else:
+            loose.add(name)
+    return pinned, loose
+
+
 # ── Registry ───────────────────────────────────────────────────────────────
 
 # filename (lowercased) -> (OSV ecosystem, parser returning {name: version})
@@ -336,6 +527,7 @@ LOCKFILES: dict[str, tuple[str, Callable[[str], dict[str, str]]]] = {
     "cargo.lock": ("crates.io", _toml_packages),
     "composer.lock": ("Packagist", parse_composer_lock),
     "packages.lock.json": ("NuGet", parse_nuget_lock),
+    "gradle.lockfile": ("Maven", parse_gradle_lockfile),
 }
 
 # filename -> (ecosystem, parser returning ({name: version}, {unresolved names}))
@@ -343,6 +535,9 @@ MANIFESTS: dict[str, tuple[str, Callable[[str], tuple[dict[str, str], set[str]]]
     "pyproject.toml": ("PyPI", parse_pyproject),
     "package.json": ("npm", parse_package_json),
     "pom.xml": ("Maven", parse_pom_xml),
+    "build.gradle": ("Maven", parse_build_gradle),
+    "build.gradle.kts": ("Maven", parse_build_gradle),
+    "libs.versions.toml": ("Maven", parse_version_catalog),
 }
 
 # requirements*.txt is matched by glob rather than exact name.
