@@ -11,6 +11,7 @@ move these numbers or it has not been shown to help.
     python -m evals.run_eval --check            # non-zero exit on regression (CI)
     python -m evals.run_eval --update-baseline  # accept current numbers
     python -m evals.run_eval --label PATH       # emit a labels skeleton for any repo
+    python -m evals.run_eval --agent            # scanners + AI triage agent (needs an API key)
 
 Deliberately does not touch the API, the database or the queue: it drives
 `app.scanners` directly, so it runs in CI in seconds with no services.
@@ -18,11 +19,13 @@ Deliberately does not touch the API, the database or the queue: it drives
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +43,13 @@ CORPUS = Path(__file__).parent / "corpus"
 # case is a list of commits that is replayed into a temporary repository.
 HISTORY_CORPUS = Path(__file__).parent / "history"
 BASELINE = Path(__file__).parent / "baseline.json"
+# The agent's numbers are kept apart from the scanners': they cost money and
+# need an API key to produce, so CI cannot gate on them, and a model update can
+# move them without any change in this repository.
+AGENT_BASELINE = Path(__file__).parent / "agent_baseline.json"
+
+# Called with (checkout, scanner findings); returns the findings to score.
+Triage = Callable[[Path, list[CanonicalFinding]], list[CanonicalFinding]]
 
 # The dependency scanner is excluded by default: it queries OSV over the
 # network, so including it would make the harness slow, flaky, and dependent on
@@ -87,7 +97,7 @@ def build_history_repo(case: dict[str, Any], target: Path) -> None:
         git("commit", "-q", "--allow-empty", "-m", commit["message"])
 
 
-def run_corpus() -> tuple[list[CaseResult], dict[str, Any]]:
+def run_corpus(triage: Triage | None = None) -> tuple[list[CaseResult], dict[str, Any]]:
     results: list[CaseResult] = []
     for case_dir in sorted(p for p in CORPUS.iterdir() if p.is_dir()):
         labels_file = case_dir / "labels.json"
@@ -95,15 +105,53 @@ def run_corpus() -> tuple[list[CaseResult], dict[str, Any]]:
             print(f"  ! {case_dir.name}: no labels.json, skipped", file=sys.stderr)
             continue
         labels = json.loads(labels_file.read_text())
-        results.append(score_case(case_dir.name, labels, scan_dir(case_dir)))
+        findings = scan_dir(case_dir)
+        if triage:
+            findings = triage(case_dir, findings)
+        results.append(_score(case_dir.name, labels, findings))
     for case_file in sorted(HISTORY_CORPUS.glob("*.json")):
         case = json.loads(case_file.read_text())
         with tempfile.TemporaryDirectory(prefix="vemirix-eval-") as tmp:
             repo = Path(tmp)
             build_history_repo(case, repo)
             findings = scan_dir(repo, history=True)
-        results.append(score_case(case.get("case", case_file.stem), case, findings))
+            if triage:
+                findings = triage(repo, findings)
+        results.append(_score(case.get("case", case_file.stem), case, findings))
     return results, aggregate(results)
+
+
+def _score(case: str, labels: dict[str, Any], findings: list[CanonicalFinding]) -> CaseResult:
+    """Score what is reported. Findings the agent dismissed are scored separately, as its own record."""
+    result = score_case(case, labels, [f for f in findings if not f.suppressed])
+    dismissed = [f for f in findings if f.suppressed]
+    if dismissed:
+        judged = score_case(case, labels, dismissed)
+        # A dismissed real issue is the agent's worst mistake; a dismissed
+        # trap is exactly its job.
+        result.wrongly_dismissed = [
+            {"label_id": m.label_id, "file": m.file, "line": m.line} for m in judged.true_positives
+        ]
+        result.rightly_dismissed = [fp["trap_id"] for fp in judged.false_positives]
+    return result
+
+
+def make_agent_triage(provider_name: str | None, model_profile: str) -> tuple[Triage, list[Any]]:
+    """A Triage callback that runs the real agent, and the list its stats are collected in."""
+    from app.ai.agent.triage import TriageAgent
+    from app.ai.providers.router import get_provider
+
+    provider = get_provider(provider_name)
+    runs: list[Any] = []
+
+    def triage(repo: Path, findings: list[CanonicalFinding]) -> list[CanonicalFinding]:
+        result = asyncio.run(
+            TriageAgent(provider, model_profile=model_profile).run(repo, findings, IgnoreRules.for_repo(repo))
+        )
+        runs.append(result.stats)
+        return result.findings
+
+    return triage, runs
 
 
 # ── Reporting ──────────────────────────────────────────────────────────────
@@ -128,6 +176,10 @@ def print_report(results: list[CaseResult], summary: dict[str, Any]) -> None:
             print(f"    DUPLICATE {d['file']}:{d['line']}  {d['title']}  (already counted as {d['label_id']})")
         for u in r.unlabelled:
             print(f"    UNLABELLED [{u['severity']}] {u['file']}:{u['line']}  {u['title']}")
+        for w in r.wrongly_dismissed:
+            print(f"    DISMISSED A REAL ISSUE  {w['file']}:{w['line']}  ({w['label_id']})")
+        for t in r.rightly_dismissed:
+            print(f"    dismissed trap          {t}")
 
     print("\n" + "=" * 62)
     print(f"  precision            {summary['precision']:.1%}   (of judged reports, how many were real)")
@@ -185,12 +237,12 @@ def emit_label_skeleton(target: Path) -> None:
 
 # ── Baseline gate ──────────────────────────────────────────────────────────
 
-def check_against_baseline(summary: dict[str, Any]) -> int:
-    if not BASELINE.exists():
+def check_against_baseline(summary: dict[str, Any], baseline: Path = BASELINE) -> int:
+    if not baseline.exists():
         print("No baseline recorded. Run with --update-baseline first.", file=sys.stderr)
         return 1
 
-    base = json.loads(BASELINE.read_text())["summary"]
+    base = json.loads(baseline.read_text())["summary"]
     failed = False
 
     # Precision and recall may not fall. Duplicates and false positives may not
@@ -232,16 +284,48 @@ def main() -> int:
     ap.add_argument("--update-baseline", action="store_true", help="record current metrics as the baseline")
     ap.add_argument("--label", metavar="REPO", help="emit a labels skeleton for a repository")
     ap.add_argument("--quiet", action="store_true", help="summary only")
+    ap.add_argument(
+        "--agent", action="store_true",
+        help="run the AI triage agent on each case's findings (calls a model; needs an API key)",
+    )
+    ap.add_argument("--provider", choices=["anthropic", "openai"], help="provider for --agent")
+    ap.add_argument("--profile", default="balanced", choices=["fast", "balanced", "best"])
     args = ap.parse_args()
 
     if args.label:
         emit_label_skeleton(Path(args.label).resolve())
         return 0
 
-    results, summary = run_corpus()
+    triage, runs = (None, [])
+    if args.agent:
+        triage, runs = make_agent_triage(args.provider, args.profile)
+    baseline = AGENT_BASELINE if args.agent else BASELINE
+
+    results, summary = run_corpus(triage)
+    if args.agent:
+        from app.ai.agent.prompts import PROMPT_VERSION
+        summary["agent"] = {
+            "prompt_version": PROMPT_VERSION,
+            "provider": args.provider or "default",
+            "profile": args.profile,
+            "wrongly_dismissed": sum(len(r.wrongly_dismissed) for r in results),
+            "rightly_dismissed": sum(len(r.rightly_dismissed) for r in results),
+            "steps": sum(s.steps for s in runs),
+            "prompt_tokens": sum(s.prompt_tokens for s in runs),
+            "completion_tokens": sum(s.completion_tokens for s in runs),
+            "stopped": sorted({reason for s in runs for reason in s.stopped}),
+        }
 
     if not args.quiet:
         print_report(results, summary)
+    if args.agent:
+        a = summary["agent"]
+        print(
+            f"  agent {a['prompt_version']}: {a['steps']} turns, "
+            f"{a['prompt_tokens']:,} in / {a['completion_tokens']:,} out tokens, "
+            f"dismissed {a['rightly_dismissed']} traps and {a['wrongly_dismissed']} real issues"
+            + (f", stopped early: {', '.join(a['stopped'])}" if a["stopped"] else "")
+        )
 
     report = {
         "summary": summary,
@@ -265,12 +349,12 @@ def main() -> int:
         print(f"report written to {args.json}")
 
     if args.update_baseline:
-        BASELINE.write_text(json.dumps(report, indent=2) + "\n")
-        print(f"baseline updated: {BASELINE}")
+        baseline.write_text(json.dumps(report, indent=2) + "\n")
+        print(f"baseline updated: {baseline}")
         return 0
 
     if args.check:
-        return check_against_baseline(summary)
+        return check_against_baseline(summary, baseline)
 
     return 0
 

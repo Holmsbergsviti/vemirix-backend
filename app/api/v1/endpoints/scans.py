@@ -64,6 +64,15 @@ class FindingOut(BaseModel):
     fingerprint: str
     # Set only for findings that exist in git history but not in the checkout.
     commit_sha: str | None = None
+    # AI triage agent: "exploitable", "needs_review" or "not_exploitable", and
+    # why. agent_reported: an issue the agent found that no scanner reported.
+    agent_verdict: str | None = None
+    agent_rationale: str | None = None
+    agent_reported: bool = False
+    # True for findings left out of the score: dismissed by triage, or
+    # suppressed by a person. Only returned with include_suppressed=true.
+    suppressed: bool = False
+    suppressed_reason: str | None = None
 
 
 def _job_out(j) -> ScanJobOut:
@@ -100,8 +109,15 @@ async def cancel_scan_job(scan_id: str, current_user: CurrentUser, db: DBDep):
 
 
 @router.get("/{scan_id}/findings", response_model=list[FindingOut])
-async def get_findings(scan_id: str, current_user: CurrentUser, db: DBDep):
-    findings = await list_findings(db, scan_id, current_user.id)
+async def get_findings(
+    scan_id: str, current_user: CurrentUser, db: DBDep, include_suppressed: bool = False,
+):
+    """
+    The scan's findings. Suppressed ones (including those the AI triage agent
+    dismissed) are left out unless `include_suppressed` is set, so the agent's
+    dismissals can always be reviewed.
+    """
+    findings = await list_findings(db, scan_id, current_user.id, include_suppressed=include_suppressed)
     return [
         FindingOut(
             id=f.id, category=f.category, severity=f.severity, confidence=f.confidence,
@@ -110,6 +126,9 @@ async def get_findings(scan_id: str, current_user: CurrentUser, db: DBDep):
             remediation=f.remediation, cve_id=f.cve_id, cvss_score=f.cvss_score,
             ai_explanation=f.ai_explanation, ai_fix_step=f.ai_fix_step, fingerprint=f.fingerprint,
             commit_sha=f.commit_sha,
+            agent_verdict=f.agent_verdict, agent_rationale=f.agent_rationale,
+            agent_reported=f.agent_reported,
+            suppressed=f.suppressed, suppressed_reason=f.suppressed_reason,
         )
         for f in findings
     ]

@@ -228,10 +228,11 @@ report a vulnerability.
 Continuous scanning, CI/CD integration, an agentic AI security layer, and
 authorized dynamic testing — see [`ROADMAP.md`](ROADMAP.md).
 
-The frontend is already shaped for the Phase v3 triage agent: `Finding` carries
-optional `agent_verdict` / `agent_rationale` / `agent_confidence` fields that the
-UI renders when present and ignores when absent, so shipping them from here is
-an additive change.
+The first Phase v3 capability, the triage agent, is in `app/ai/agent/`: it
+rules each static-analysis finding exploitable, needs review or not exploitable
+(`agent_verdict` / `agent_rationale` on `Finding`), and checks Python code for
+the SSRF, path traversal and unverified-JWT flaws Bandit has no rule for. See
+`docs/architecture.md`.
 
 ## Maintainer
 

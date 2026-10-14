@@ -121,6 +121,37 @@ reports a product that is better than reality.**
 
 ---
 
+## Scoring the triage agent
+
+```bash
+make eval-agent                          # needs ANTHROPIC_API_KEY or OPENAI_API_KEY
+python -m evals.run_eval --agent --provider anthropic --profile balanced --json agent.json
+```
+
+`--agent` runs the scanners, then the AI triage agent (`app/ai/agent/`) on each
+case's checkout, and scores what is left reported. Findings the agent rules not
+exploitable are scored separately, as its own record: a dismissed trap is
+printed as `dismissed trap`, a dismissed real issue as `DISMISSED A REAL
+ISSUE`, the one mistake it must not make. The summary adds the prompt version,
+turns and tokens spent.
+
+The agent's numbers live in `evals/agent_baseline.json`, apart from the
+scanners', and CI does not gate on them: a run calls a model, costs money and
+needs a key, and a model update can move the result with no change here. Run it
+by hand, or from the *Agent eval* workflow (manual, needs the
+`ANTHROPIC_API_KEY` repository secret), before and after changing the prompt or
+the tools, and record the baseline with `--agent --update-baseline` and the
+reason in the commit, as for the scanners.
+
+What it can move on the current corpus: the three `sast_web` misses (SSRF, path
+traversal, unverified JWT) are its candidates. The four `secrets_infra` misses
+are credentials, which the agent is never asked about; they stay on the
+secrets scanner's work list. With every scanner trap already quiet, the
+precision it can show here is in not dismissing real findings; the dismissals
+that matter will come from real repositories.
+
+---
+
 ## What the first run found
 
 Five concrete defects, each reproducible by running the harness.

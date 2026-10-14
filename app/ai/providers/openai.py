@@ -19,7 +19,13 @@ from openai import AsyncOpenAI, RateLimitError
 from pydantic import BaseModel
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from app.ai.providers.base import LLMProvider
+from app.ai.providers.base import (
+    LLMProvider,
+    ToolCall,
+    ToolConversation,
+    ToolSpec,
+    ToolTurn,
+)
 from app.core.config import settings
 from app.core.errors import AIProviderError
 
@@ -101,6 +107,86 @@ class OpenAIProvider(LLMProvider):
             return parsed, usage.prompt_tokens, usage.completion_tokens
         except Exception as e:
             raise AIProviderError(f"OpenAI JSON generation failed: {e}") from e
+
+    @retry(
+        retry=retry_if_exception_type(RateLimitError),
+        wait=wait_exponential(multiplier=1, min=2, max=30),
+        stop=stop_after_attempt(4),
+    )
+    async def chat_with_tools(
+        self,
+        system: str,
+        conversation: ToolConversation,
+        tools: list[ToolSpec],
+        model_profile: str = "balanced",
+        max_tokens: int = 16000,
+    ) -> ToolTurn:
+        model = _MODELS.get(model_profile, _MODELS["balanced"])
+        messages: list[dict] = [{"role": "system", "content": system}]
+        for entry in conversation.entries:
+            if isinstance(entry, str):
+                messages.append({"role": "user", "content": entry})
+            elif isinstance(entry, ToolTurn):
+                messages.append(entry.raw)
+            else:
+                messages.extend(
+                    {"role": "tool", "tool_call_id": r.call_id, "content": r.content}
+                    for r in entry
+                )
+        try:
+            resp = await self._client.chat.completions.create(
+                model=model,
+                messages=messages,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.input_schema,
+                        },
+                    }
+                    for t in tools
+                ],
+                tool_choice="auto",
+                max_tokens=max_tokens,
+                temperature=0.1,
+            )
+        except RateLimitError:
+            raise
+        except Exception as e:
+            raise AIProviderError(f"OpenAI tool call failed: {e}") from e
+
+        choice = resp.choices[0]
+        msg = choice.message
+        calls: list[ToolCall] = []
+        for tc in msg.tool_calls or []:
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+            except json.JSONDecodeError:
+                args = {"_unparseable": tc.function.arguments}
+            calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args))
+        raw: dict = {"role": "assistant", "content": msg.content}
+        if msg.tool_calls:
+            raw["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                }
+                for tc in msg.tool_calls
+            ]
+        stop = {"tool_calls": "tool_use", "length": "max_tokens", "stop": "end_turn"}.get(
+            choice.finish_reason or "stop", choice.finish_reason or "end_turn"
+        )
+        return ToolTurn(
+            text=msg.content or "",
+            tool_calls=calls,
+            stop_reason=stop,
+            prompt_tokens=resp.usage.prompt_tokens,
+            completion_tokens=resp.usage.completion_tokens,
+            raw=raw,
+        )
 
     async def health_check(self) -> bool:
         try:

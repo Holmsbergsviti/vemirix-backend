@@ -9,7 +9,9 @@ Purpose:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
+from app.ai.agent.triage import TriageAgent, TriageBudget, TriageStats
 from app.ai.providers.router import get_provider
 from app.ai.providers.schemas import ExecSummaryOutput, FindingExplanation, FixPlan
 from app.ai.risk_score import RiskBreakdown, compute_risk_score
@@ -18,6 +20,7 @@ from app.ai.tasks.explain_finding import explain_finding
 from app.ai.tasks.generate_fix_plan import generate_fix_plan
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.scanners.base import IgnoreRules
 from app.scanners.normalize import CanonicalFinding
 
 logger = get_logger(__name__)
@@ -40,6 +43,12 @@ class AnalysisResult:
     explanations: dict[str, FindingExplanation]   # fingerprint → explanation
     fix_plan: FixPlan | None
     usage: list[UsageRecord] = field(default_factory=list)
+    triage: TriageStats | None = None
+
+    @property
+    def active_findings(self) -> list[CanonicalFinding]:
+        """Findings that count: everything not suppressed (by a user or by triage)."""
+        return [f for f in self.findings if not f.suppressed]
 
 
 class AIEngine:
@@ -60,12 +69,41 @@ class AIEngine:
         self,
         findings: list[CanonicalFinding],
         repo_name: str = "the repository",
+        repo_path: Path | None = None,
+        ignore: IgnoreRules | None = None,
     ) -> AnalysisResult:
-        """Run all AI tasks and return the full analysis result."""
+        """Run all AI tasks and return the full analysis result.
+
+        `findings` may come back longer than it went in (issues the triage
+        agent found) and with some suppressed (findings it dismissed).
+        """
         usage: list[UsageRecord] = []
 
+        # 0. Triage: needs the checkout, so only when the caller passes one.
+        triage = None
+        if self._provider is not None and repo_path is not None and settings.ai_triage_enabled:
+            profile = settings.ai_triage_model_profile
+            try:
+                agent = TriageAgent(
+                    self._provider, model_profile=profile,
+                    budget=TriageBudget(max_tokens=settings.ai_triage_max_tokens),
+                )
+                result = await agent.run(repo_path, findings, ignore=ignore)
+                findings, triage = result.findings, result.stats
+                if triage.steps:
+                    usage.append(UsageRecord(
+                        "ai_triage", self._provider.name, profile,
+                        triage.prompt_tokens, triage.completion_tokens,
+                    ))
+            except Exception as e:
+                # Never lose the scan to the agent: scanner findings stand as they are.
+                logger.error("AI triage failed", error=str(e))
+
+        # Everything after this sees only findings that count.
+        active = [f for f in findings if not f.suppressed]
+
         # 1. Compute risk score (deterministic, no AI call)
-        breakdown = compute_risk_score(findings)
+        breakdown = compute_risk_score(active)
         logger.info("Risk score computed", score=breakdown.score, label=breakdown.label)
 
         # No AI provider configured — return scanner-only result.
@@ -83,7 +121,7 @@ class AIEngine:
         exec_summary = None
         try:
             exec_summary, pt, ct = await generate_executive_summary(
-                findings=findings,
+                findings=active,
                 breakdown=breakdown,
                 provider=self._provider,
                 repo_name=repo_name,
@@ -96,7 +134,7 @@ class AIEngine:
 
         # 3. Per-finding explanations (only for critical + high, max 10)
         explanations: dict[str, FindingExplanation] = {}
-        priority_findings = [f for f in findings if f.severity in ("critical", "high")][:10]
+        priority_findings = [f for f in active if f.severity in ("critical", "high")][:10]
         for finding in priority_findings:
             try:
                 explanation, pt, ct = await explain_finding(
@@ -113,7 +151,7 @@ class AIEngine:
         fix_plan = None
         try:
             fix_plan, pt, ct = await generate_fix_plan(
-                findings=findings,
+                findings=active,
                 provider=self._provider,
                 model_profile=self._model_profile,
             )
@@ -129,4 +167,5 @@ class AIEngine:
             explanations=explanations,
             fix_plan=fix_plan,
             usage=usage,
+            triage=triage,
         )

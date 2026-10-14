@@ -213,6 +213,11 @@
         <tr><th>Reference</th><td>{{ f.cve_id }}{% if f.cvss_score %} <span class="muted">· CVSS {{ "%.1f"|format(f.cvss_score) }}</span>{% endif %}</td></tr>
         {% endif %}
         <tr><th>Confidence</th><td>{{ (f.confidence * 100)|round|int }}%</td></tr>
+        {% if f.agent_reported %}
+        <tr><th>Source</th><td>AI triage <span class="muted">(not reported by a scanner)</span></td></tr>
+        {% elif f.agent_verdict %}
+        <tr><th>AI triage</th><td>{{ f.agent_verdict|replace("_", " ") }}</td></tr>
+        {% endif %}
       </table>
     </div>
 
@@ -222,6 +227,11 @@
     {% if f.evidence %}
     <h4>Evidence</h4>
     <pre class="evidence">{{ f.evidence }}</pre>
+    {% endif %}
+
+    {% if f.agent_rationale %}
+    <h4>Triage</h4>
+    <p>{{ f.agent_rationale }}</p>
     {% endif %}
 
     {% if f.ai_explanation %}

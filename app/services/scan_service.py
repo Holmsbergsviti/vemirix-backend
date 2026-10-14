@@ -224,10 +224,12 @@ async def list_scan_jobs(
     return list(result.scalars().all())
 
 
-async def list_findings(db: AsyncSession, job_id: str, user_id: str):
+async def list_findings(
+    db: AsyncSession, job_id: str, user_id: str, include_suppressed: bool = False,
+):
     job = await get_scan_job(db, job_id, user_id)
     await db.refresh(job, ["findings"])
-    return [f for f in job.findings if not f.suppressed]
+    return [f for f in job.findings if include_suppressed or not f.suppressed]
 
 
 async def cancel_scan(db: AsyncSession, job_id: str, user_id: str) -> ScanJob:

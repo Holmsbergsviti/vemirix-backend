@@ -4,7 +4,7 @@
 # - One-command workflows (run, test, lint, format, migrate, seed).
 # - Keeps commands consistent and easy to remember.
 
-.PHONY: run worker test lint format migrate migrate-auto seed docker-build docker-up docker-down docker-logs install install-dev lock eval eval-check eval-json eval-baseline
+.PHONY: run worker test lint format migrate migrate-auto seed docker-build docker-up docker-down docker-logs install install-dev lock eval eval-check eval-json eval-baseline eval-agent
 
 # ── Local dev ─────────────────────────────────────────────────────────────────
 
@@ -61,6 +61,11 @@ eval-json:
 # Accept the current numbers as the new baseline. Say why in the commit.
 eval-baseline:
 	python -m evals.run_eval --update-baseline
+
+# Scanners + AI triage agent. Calls a model (needs ANTHROPIC_API_KEY or
+# OPENAI_API_KEY) and is scored against evals/agent_baseline.json.
+eval-agent:
+	python -m evals.run_eval --agent $(ARGS)
 
 # ── Lint + format ─────────────────────────────────────────────────────────────
 
