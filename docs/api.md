@@ -211,6 +211,33 @@ Update a member's role (owner/admin only).
 
 **Body:** `{ "role": "admin" }` — again, `admin` or `member` only.
 
+### `GET /workspaces/{workspace_id}/trends?days=90`
+Daily risk trend across the workspace, oldest day first, ending today (UTC).
+`days` is 1–365, default 90.
+
+Each repository contributes its most recent **succeeded** scan finished by the
+end of that day; failed and cancelled scans never move the line. Counts are the
+sums of those scans' severity counts.
+
+**Response `200`:** array of:
+```json
+{
+  "date": "2026-10-14",
+  "repos_scanned": 3,
+  "critical": 1,
+  "high": 4,
+  "medium": 12,
+  "low": 7,
+  "total": 24,
+  "max_risk": 81,
+  "score_version": 2
+}
+```
+
+> `max_risk` is null when that day's scans were scored by different formulas
+> (or none had a score), so a chart never joins two scales. Read progress from
+> the counts: the score saturates by design (see `app/ai/risk_score.py`).
+
 ---
 
 ## Repos
@@ -278,16 +305,19 @@ Scan history for a repo, newest first.
   "findings_count": 5,
   "critical_count": 1,
   "high_count": 2,
+  "medium_count": 3,
+  "low_count": 0,
   "commit_hash": "abc1234",
   "branch": "main",
-  "created_at": "2026-01-01T11:59:50Z"
+  "created_at": "2026-01-01T11:59:50Z",
+  "finished_at": "2026-01-01T12:01:12Z"
 }
 ```
 
 > This is **not** the same shape as `GET /scans/{id}`. It omits `repo_id`,
-> `mode`, `started_at`, `finished_at`, `error_message` and the medium/low/info
-> counts. Fetch the scan by id when you need durations or a full severity
-> breakdown.
+> `mode`, `started_at`, `error_message` and the info count. Fetch the scan by
+> id when you need those. For a workspace-wide trend, use
+> `GET /workspaces/{workspace_id}/trends` instead of stitching these together.
 
 ---
 

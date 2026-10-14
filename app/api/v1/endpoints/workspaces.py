@@ -4,10 +4,11 @@ Workspace/Organization endpoints.
 Purpose:
 - Create and manage workspaces.
 - Invite members, manage roles.
+- Daily risk trend across the workspace's repositories.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -16,6 +17,7 @@ from app.core.errors import ConflictError, NotFoundError
 from app.db.base import new_uuid
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember
+from app.services.trend_service import MAX_DAYS, workspace_trend
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
@@ -42,6 +44,22 @@ class InviteMemberRequest(BaseModel):
 
 class UpdateRoleRequest(BaseModel):
     role: str = Field(pattern="^(admin|member)$")
+
+
+class TrendPointOut(BaseModel):
+    date: str
+    # Repositories with at least one succeeded scan by the end of this day.
+    repos_scanned: int
+    critical: int
+    high: int
+    medium: int
+    low: int
+    total: int
+    # Worst risk score among those scans, or null when they were scored by
+    # different formulas (or none had a score). `score_version` is that
+    # formula; null with a non-null `max_risk` means the pre-versioning v1.
+    max_risk: int | None
+    score_version: int | None
 
 
 @router.get("", response_model=list[WorkspaceOut])
@@ -176,3 +194,22 @@ async def update_member_role(
         user_id=user_id, email=user.email if user else None,
         display_name=user.display_name if user else None, role=body.role
     )
+
+
+@router.get("/{workspace_id}/trends", response_model=list[TrendPointOut])
+async def get_workspace_trend(
+    workspace_id: str,
+    current_user: CurrentUser,
+    db: DBDep,
+    days: int = Query(default=90, ge=1, le=MAX_DAYS),
+):
+    """One point per UTC day, oldest first. See app/services/trend_service.py."""
+    points = await workspace_trend(db, workspace_id, current_user.id, days)
+    return [
+        TrendPointOut(
+            date=p.date.isoformat(), repos_scanned=p.repos_scanned,
+            critical=p.critical, high=p.high, medium=p.medium, low=p.low,
+            total=p.total, max_risk=p.max_risk, score_version=p.score_version,
+        )
+        for p in points
+    ]
