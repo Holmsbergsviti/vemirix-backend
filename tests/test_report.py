@@ -10,6 +10,7 @@ Covers build_report_context():
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
@@ -204,3 +205,60 @@ async def test_report_requires_auth(client: AsyncClient, test_workspace, db_sess
     job = await _succeeded_scan(db_session, test_workspace)
     resp = await client.get(f"/api/v1/scans/{job.id}/report")
     assert resp.status_code == 401
+
+
+# ── The rendered document ─────────────────────────────────────────────────────
+#
+# The report used to be the dark web UI pasted onto paper: it read like a
+# screenshot, had no description of the project, and wrapped every long token
+# with `word-break: break-all`, which split ordinary words mid-letter.
+
+def _render_html(ctx: dict) -> str:
+    from app.services.report_service import _jinja_env
+
+    return _jinja_env.get_template("report.html").render(**ctx)
+
+
+def test_breakable_escapes_and_offers_break_points_only_after_separators():
+    from app.services.report_service import _breakable
+
+    out = str(_breakable("src/<app>/very_long_name.py"))
+    assert out == "src/<wbr>&lt;app&gt;/<wbr>very_<wbr>long_<wbr>name.<wbr>py"
+
+
+def test_report_describes_the_project():
+    job = _job()
+    job.repo.description = "Billing service for the merchant portal."
+    ctx = build_report_context(job)
+
+    assert ctx["repo_description"] == "Billing service for the merchant portal."
+    assert ctx["repo_private"] is False
+    assert ctx["scan_mode"] == "safe"
+
+    html = _render_html(ctx)
+    assert "Project overview" in html
+    assert "Billing service for the merchant portal." in html
+    assert "Scope of this assessment" in html
+
+
+def test_only_code_evidence_may_break_inside_a_word():
+    css = (Path(__file__).parent.parent / "app" / "templates" / "report.css").read_text()
+    rules = [r for r in css.split("}") if "break-all" in r and not r.strip().startswith("/*")]
+    assert len(rules) == 1 and "pre.evidence" in rules[0]
+
+
+def test_a_scan_with_nothing_optional_still_renders():
+    """No findings, no AI output, no description, not finished: still a report."""
+    repo = Repo(
+        id="repo-2", workspace_id="ws-1", github_repo_id=2,
+        owner="octo", name="empty", full_name="octo/empty",
+        is_private=True, default_branch="main",
+    )
+    job = ScanJob(id="job-2", repo_id="repo-2", status="succeeded", mode="safe", risk_score=0)
+    job.repo = repo
+    job.findings = []
+
+    html = _render_html(build_report_context(job))
+    assert "octo/empty" in html
+    assert "no description on GitHub" in html
+    assert "Detailed findings" not in html

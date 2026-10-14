@@ -29,9 +29,13 @@ volume justifies it.
 from __future__ import annotations
 
 import json
+import re
+from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup, escape
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -49,6 +53,58 @@ _jinja_env = Environment(
     loader=FileSystemLoader(str(_TEMPLATES_DIR)),
     autoescape=select_autoescape(["html"]),
 )
+
+# Characters after which a path, identifier or URL may wrap.
+_BREAK_AFTER = re.compile(r"([/\\._\-:=,&?])")
+
+
+def _breakable(value: object) -> Markup:
+    """
+    Escape a path or code token and allow line breaks after separators.
+
+    The old template wrapped long tokens with `word-break: break-all`, which
+    also splits ordinary words mid-letter ("vulnerab|ility"). Prose now wraps
+    only at spaces; tokens with no spaces (paths, keys, URLs) get a break
+    opportunity after each separator so they wrap at a sensible point instead.
+    """
+    if value is None:
+        return Markup("")
+    # Split before escaping, so a break never lands inside "&lt;".
+    pieces = _BREAK_AFTER.split(str(value))
+    return Markup("").join(
+        escape(p) + (Markup("<wbr>") if i % 2 else Markup("")) for i, p in enumerate(pieces)
+    )
+
+
+def _css_string(value: object) -> str:
+    """Make a value safe inside a double-quoted CSS string (running headers)."""
+    return re.sub(r'["\\<>\n\r]', "", str(value or ""))
+
+
+_jinja_env.filters["breakable"] = _breakable
+_jinja_env.filters["css_string"] = _css_string
+
+_SEVERITIES = ("critical", "high", "medium", "low", "info")
+
+# Plain-language headings for the "what kind of issue" breakdown.
+_CATEGORY_LABELS = {
+    "secrets": "Exposed secrets",
+    "dependencies": "Vulnerable dependencies",
+    "sast": "Code weaknesses",
+    "configuration": "Configuration",
+    "auth": "Authentication",
+    "other": "Other",
+}
+
+
+def _duration(start: datetime | None, end: datetime | None) -> str | None:
+    if not start or not end:
+        return None
+    seconds = int((end - start).total_seconds())
+    if seconds < 0:
+        return None
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes} min {seconds:02d} s" if minutes else f"{seconds} s"
 
 
 async def get_scan_with_findings(db: AsyncSession, job_id: str) -> ScanJob:
@@ -80,8 +136,11 @@ def build_report_context(job: ScanJob) -> dict:
         except json.JSONDecodeError:
             pass
 
-    severity_order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+    severity_order = {sev: i for i, sev in enumerate(_SEVERITIES)}
     sorted_findings = sorted(findings, key=lambda f: severity_order.get(f.severity, 5))
+
+    categories = Counter(f.category for f in sorted_findings)
+    repo = job.repo
 
     return {
         "repo_name": job.repo.full_name if job.repo else "Unknown Repository",
@@ -97,6 +156,21 @@ def build_report_context(job: ScanJob) -> dict:
         "high_count": sum(1 for f in sorted_findings if f.severity == "high"),
         "medium_count": sum(1 for f in sorted_findings if f.severity == "medium"),
         "low_count": sum(1 for f in sorted_findings if f.severity == "low"),
+        "info_count": sum(1 for f in sorted_findings if f.severity == "info"),
+        "category_counts": [
+            (_CATEGORY_LABELS.get(cat, cat.capitalize()), n)
+            for cat, n in categories.most_common()
+        ],
+        "category_labels": _CATEGORY_LABELS,
+        # About the project: what was scanned, shown on the cover page.
+        "repo_description": repo.description if repo else None,
+        "repo_private": repo.is_private if repo else None,
+        "default_branch": repo.default_branch if repo else None,
+        "deployed_url": repo.deployed_url if repo else None,
+        "scan_mode": job.mode,
+        "started_at": job.started_at,
+        "duration": _duration(job.started_at, job.finished_at),
+        "generated_at": datetime.now(UTC),
         "executive_summary": exec_summary,
         "fix_plan": fix_plan,
         "app_name": "Vemirix",

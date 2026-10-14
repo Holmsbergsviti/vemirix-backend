@@ -2,6 +2,288 @@
 PDF report styling.
 
 Purpose:
-- Provides clean, readable styling for the HTML→PDF export.
-- Keep it professional (print-friendly, consistent spacing, good typography).
+- Lays the report out as a printed document: white A4 pages, real margins,
+  running headers and page numbers, headings that never strand at a page end.
+- Uses fonts installed in the image (Liberation, DejaVu) rather than a web
+  font, so rendering never waits on, or silently falls back from, the network.
+
+Wrapping: prose wraps at spaces only. Paths and code get break opportunities
+from the `breakable` filter, and only <pre> evidence may break mid-token,
+because a 60-character key has nowhere else to go.
 */
+
+@page {
+  size: A4;
+  margin: 24mm 18mm 22mm 18mm;
+
+  @top-left {
+    content: "Vemirix security report";
+    font: 7.5pt "Liberation Sans", "DejaVu Sans", sans-serif;
+    color: #6b7280;
+  }
+  @top-right {
+    /* content is set in report.html, which knows the repository name */
+    font: 7.5pt "Liberation Sans", "DejaVu Sans", sans-serif;
+    color: #6b7280;
+  }
+  @bottom-left {
+    /* content is set in report.html, which knows the report ID */
+    font: 7.5pt "Liberation Sans", "DejaVu Sans", sans-serif;
+    color: #6b7280;
+  }
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font: 7.5pt "Liberation Sans", "DejaVu Sans", sans-serif;
+    color: #6b7280;
+  }
+}
+
+@page :first {
+  margin: 0;
+  @top-left { content: none; }
+  @top-right { content: none; }
+  @bottom-left { content: none; }
+  @bottom-right { content: none; }
+}
+
+* { box-sizing: border-box; }
+
+html {
+  font-family: "Liberation Sans", "DejaVu Sans", Arial, sans-serif;
+  font-size: 9.5pt;
+  line-height: 1.5;
+  color: #1f2937;
+}
+
+body { margin: 0; }
+
+p { margin: 0 0 6pt; orphans: 3; widows: 3; }
+
+h1, h2, h3, h4 {
+  color: #0b1220;
+  line-height: 1.25;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+h2 {
+  font-size: 15pt;
+  margin: 0 0 10pt;
+  padding-bottom: 4pt;
+  border-bottom: 1.5pt solid #0b1220;
+}
+h2 .num { color: #0f766e; margin-right: 6pt; }
+
+h3 { font-size: 11pt; margin: 14pt 0 6pt; }
+h4 {
+  font-size: 8pt;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #4b5563;
+  margin: 8pt 0 3pt;
+}
+
+ul, ol { margin: 0 0 6pt; padding-left: 14pt; }
+li { margin-bottom: 2pt; }
+
+code, .mono {
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 8pt;
+}
+
+section { margin-bottom: 18pt; }
+.new-page { break-before: page; page-break-before: always; }
+
+/* ── Cover ─────────────────────────────────────────────────────────────── */
+
+.cover {
+  height: 297mm;
+  padding: 30mm 22mm 20mm;
+  position: relative;
+  border-top: 8mm solid #0b1220;
+}
+
+.brand {
+  font-size: 13pt;
+  font-weight: bold;
+  letter-spacing: 0.04em;
+  color: #0b1220;
+}
+.brand .mark { color: #0f766e; }
+
+.cover .kicker {
+  margin-top: 40mm;
+  font-size: 9pt;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #0f766e;
+}
+
+.cover h1 {
+  font-size: 26pt;
+  margin: 4pt 0 6pt;
+  overflow-wrap: break-word;
+}
+
+.cover .subtitle { font-size: 11pt; color: #4b5563; margin-bottom: 14mm; }
+
+.cover-score {
+  display: table;
+  width: 100%;
+  border: 1pt solid #d1d5db;
+  border-left-width: 4pt;
+  margin-bottom: 10mm;
+}
+.cover-score > div { display: table-cell; vertical-align: middle; padding: 10pt 14pt; }
+.cover-score .score { width: 32mm; font-size: 30pt; font-weight: bold; line-height: 1; }
+.cover-score .score small { font-size: 10pt; color: #6b7280; font-weight: normal; }
+.cover-score .band { font-size: 13pt; font-weight: bold; }
+.cover-score .explain { color: #4b5563; font-size: 9pt; }
+
+.cover-meta {
+  position: absolute;
+  left: 22mm;
+  right: 22mm;
+  bottom: 20mm;
+  font-size: 8.5pt;
+  color: #4b5563;
+  border-top: 0.75pt solid #d1d5db;
+  padding-top: 6pt;
+}
+.cover-meta span { margin-right: 14pt; }
+
+/* Risk band colours, used for the score and the band text. */
+.band-critical { color: #b91c1c; border-left-color: #b91c1c !important; }
+.band-high     { color: #c2410c; border-left-color: #c2410c !important; }
+.band-moderate { color: #a16207; border-left-color: #a16207 !important; }
+.band-low      { color: #15803d; border-left-color: #15803d !important; }
+.band-minimal  { color: #15803d; border-left-color: #15803d !important; }
+
+/* ── Tables ────────────────────────────────────────────────────────────── */
+
+table { width: 100%; border-collapse: collapse; margin: 0 0 10pt; }
+thead { display: table-header-group; }   /* repeat header on each page */
+tr { break-inside: avoid; page-break-inside: avoid; }
+
+th {
+  text-align: left;
+  font-size: 7.5pt;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #4b5563;
+  background: #f3f4f6;
+  padding: 4pt 6pt;
+  border-bottom: 1pt solid #9ca3af;
+}
+td {
+  padding: 4pt 6pt;
+  border-bottom: 0.5pt solid #e5e7eb;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+table.fixed { table-layout: fixed; }
+/* Paths wrap at the <wbr> after each separator. With break-word inherited,
+   WeasyPrint fills the line and splits mid-segment instead. */
+td code { overflow-wrap: normal; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+
+table.facts th {
+  width: 34mm;
+  background: none;
+  border-bottom: 0.5pt solid #e5e7eb;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 8.5pt;
+  font-weight: bold;
+  color: #374151;
+  vertical-align: top;
+}
+
+.muted { color: #6b7280; }
+.small { font-size: 8.5pt; }
+
+/* ── Severity tags ─────────────────────────────────────────────────────── */
+
+.sev {
+  display: inline-block;
+  padding: 0.5pt 5pt;
+  border-radius: 2pt;
+  font-size: 7pt;
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  color: #fff;
+}
+.sev-critical { background: #b91c1c; }
+.sev-high     { background: #c2410c; }
+.sev-medium   { background: #a16207; }
+.sev-low      { background: #2563eb; }
+.sev-info     { background: #6b7280; }
+
+/* ── Executive summary ─────────────────────────────────────────────────── */
+
+.two-col { display: table; width: 100%; table-layout: fixed; }
+.two-col > div { display: table-cell; vertical-align: top; }
+.two-col > div:first-child { padding-right: 8mm; }
+
+/* ── Findings ──────────────────────────────────────────────────────────── */
+
+.finding { margin-bottom: 14pt; }
+
+/* The heading and its fact table stay together; long evidence below may
+   continue on the next page instead of leaving half a page blank. */
+.finding-head { break-inside: avoid; page-break-inside: avoid; }
+
+.finding h3 {
+  margin-top: 0;
+  padding-top: 8pt;
+  border-top: 0.75pt solid #d1d5db;
+}
+.finding h3 .fid { color: #6b7280; font-weight: normal; margin-right: 4pt; }
+
+pre.evidence {
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 7.5pt;
+  line-height: 1.45;
+  background: #f6f7f9;
+  border: 0.5pt solid #e5e7eb;
+  border-left: 2.5pt solid #9ca3af;
+  padding: 5pt 7pt;
+  margin: 0 0 6pt;
+  white-space: pre-wrap;
+  /* Code may break mid-token: a long key has no other break point. This is
+     the only place in the report allowed to do that. */
+  word-break: break-all;
+}
+
+.callout {
+  border-left: 2.5pt solid #0f766e;
+  padding: 1pt 0 1pt 8pt;
+  margin: 0 0 6pt;
+}
+.callout.fix { border-left-color: #2563eb; }
+
+/* ── Remediation plan ──────────────────────────────────────────────────── */
+
+ol.plan { padding-left: 0; list-style: none; counter-reset: step; }
+ol.plan > li {
+  counter-increment: step;
+  position: relative;
+  padding: 6pt 0 6pt 22pt;
+  border-bottom: 0.5pt solid #e5e7eb;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+ol.plan > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 6pt;
+  width: 15pt;
+  font-weight: bold;
+  color: #0f766e;
+  font-size: 11pt;
+}
+.priority { font-size: 7.5pt; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; margin-left: 6pt; }
+.priority-immediate { color: #b91c1c; font-weight: bold; }
