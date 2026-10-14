@@ -1,14 +1,14 @@
 {
   "summary": {
-    "true_positives": 92,
+    "true_positives": 95,
     "false_negatives": 7,
     "false_positives": 0,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 92,
+    "reported_total": 95,
     "precision": 1.0,
-    "recall": 0.9293,
-    "f1": 0.9634,
+    "recall": 0.9314,
+    "f1": 0.9645,
     "reports_per_issue": 1.0,
     "severity_mismatches": [
       {
@@ -99,6 +99,16 @@
       "reported_total": 10,
       "expected_total": 10,
       "true_positives": 10,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_node_api",
+      "reported_total": 3,
+      "expected_total": 3,
+      "true_positives": 3,
       "false_negatives": [],
       "false_positives": [],
       "duplicates": [],

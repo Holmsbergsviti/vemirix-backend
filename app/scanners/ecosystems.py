@@ -29,6 +29,8 @@ try:
 except ImportError:  # Python < 3.11
     import tomli as tomllib  # type: ignore
 
+from app.scanners.npm_tree import LOCAL_SPEC, parse_pnpm_tree
+
 
 @dataclass(frozen=True)
 class Package:
@@ -127,7 +129,9 @@ def parse_package_lock(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
 
     for path, meta in (data.get("packages", {}) or {}).items():
-        if not path or not isinstance(meta, dict):
+        # "" is the project and "apps/api" a workspace: the repository's own
+        # code, not something installed from the registry. Neither is a link.
+        if "node_modules/" not in path or not isinstance(meta, dict) or meta.get("link"):
             continue
         name = meta.get("name") or path.split("node_modules/")[-1]
         version = meta.get("version")
@@ -157,13 +161,18 @@ def parse_yarn_lock(text: str) -> dict[str, str]:
 
 
 def parse_pnpm_lock(text: str) -> dict[str, str]:
-    """pnpm's lockfile is YAML; entries are keyed `/name@version` or `/name/version`."""
+    """
+    pnpm's lockfile is YAML, keyed `/name/1.2.3` (v5), `/name@1.2.3` (v6) or
+    `name@1.2.3` (v9). Scoped v9 keys are quoted (`'@fastify/jwt@8.0.1':`),
+    which a line regex used to miss -- every scoped package then fell through to
+    "not pinned, no lockfile", on a repository with its lockfile committed.
+    """
+    tree = parse_pnpm_tree(text)
+    if tree is None:
+        return {}
     out: dict[str, str] = {}
-    for line in text.splitlines():
-        stripped = line.strip()
-        m = re.match(r"^/?((?:@[^/]+/)?[^/@\s]+)[@/](\d[^:\s(]*)\s*:?", stripped)
-        if m and stripped.endswith(":"):
-            out.setdefault(m.group(1).lower(), m.group(2))
+    for name, version in sorted(tree.packages):
+        out.setdefault(name, version)
     return out
 
 
@@ -177,6 +186,8 @@ def parse_package_json(text: str) -> tuple[dict[str, str], set[str]]:
     for section in ("dependencies", "devDependencies", "optionalDependencies"):
         for name, spec in (data.get(section, {}) or {}).items():
             spec = str(spec)
+            if LOCAL_SPEC.match(spec):
+                continue  # the repository's own workspace packages
             if re.fullmatch(r"\d+\.\d+\.\d+([-+][\w.]+)?", spec):
                 pinned[name.lower()] = spec
             else:

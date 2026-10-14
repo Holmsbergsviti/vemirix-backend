@@ -26,6 +26,7 @@ import subprocess
 
 from app.scanners.base import RawFinding, ScannerBase
 from app.scanners.polyglot import SUPPORTED_LANGUAGES, PolyglotSASTScanner
+from app.scanners.polyglot.fallbacks import SecretFallbackScanner
 from app.scanners.python.triage import drop_reason
 
 # Bandit severity/confidence → canonical mapping
@@ -203,6 +204,7 @@ class SASTScanner(ScannerBase):
     def scan(self) -> list[RawFinding]:
         findings = self._scan_bandit()
         findings.extend(PolyglotSASTScanner(self.repo_path, ignore=self.ignore).scan())
+        findings.extend(SecretFallbackScanner(self.repo_path, ignore=self.ignore).scan())
         gap = self._coverage_gap()
         if gap:
             findings.append(gap)

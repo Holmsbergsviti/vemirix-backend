@@ -1,0 +1,16 @@
+{
+  "case": "sast_node_api",
+  "description": "A Fastify + Prisma API shaped like Botsmith, the repository whose owner checked Vemirix's report by hand on 14.10.2026. Before the fix it reported both Telegram calls as SSRF (the host is fixed; the customer's token only reaches the path) and Prisma's $queryRaw tagged template as SQL injection (Prisma binds every ${} as a parameter), and missed the JWT secret that falls back to a string in the code. Beside those traps are the real forms: a webhook URL taken from the body, $queryRawUnsafe with interpolation, and the fallback itself.",
+  "expected": [
+    {"id": "node-ssrf-webhook-url", "file": "apps/api/src/lib/telegram.ts", "line": 26, "category": "sast", "severity": "high", "note": "The customer's webhook URL is fetched from inside the network; it can name the metadata endpoint."},
+    {"id": "node-prisma-unsafe-sql", "file": "apps/api/src/routes/broadcasts.ts", "line": 18, "category": "sast", "severity": "high", "note": "$queryRawUnsafe with a query parameter spliced into the text."},
+    {"id": "node-jwt-secret-fallback", "file": "apps/api/src/server.ts", "line": 10, "category": "configuration", "severity": "medium", "note": "With JWT_SECRET unset the API signs sessions with a string anyone reading the code knows."}
+  ],
+  "traps": [
+    {"id": "node-telegram-fixed-host-constant", "file": "apps/api/src/lib/telegram.ts", "line": 11, "note": "`${BASE}/bot${token}`: BASE is a constant https URL, so the token only reaches the path."},
+    {"id": "node-telegram-fixed-host-literal", "file": "apps/api/src/lib/telegram.ts", "line": 18, "note": "Literal https://api.telegram.org/ before the token."},
+    {"id": "node-prisma-tagged-template", "file": "apps/api/src/routes/broadcasts.ts", "line": 12, "note": "prisma.$queryRaw tagged template over several lines; ${bot.id} is a bound parameter."},
+    {"id": "node-port-default", "file": "apps/api/src/server.ts", "line": 8, "note": "A default port is not a secret."},
+    {"id": "node-empty-optional-secret", "file": "apps/api/src/server.ts", "line": 9, "note": "An empty default switches an optional integration off."}
+  ]
+}

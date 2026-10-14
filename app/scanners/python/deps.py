@@ -24,10 +24,22 @@ so rather than nothing.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import httpx
 
 from app.scanners.base import RawFinding, ScannerBase
 from app.scanners.cvss import base_score
+from app.scanners.dep_context import NpmContext, Placement, build_npm_context, load_manifest
+from app.scanners.dep_judgement import (
+    SEVERITY_ORDER,
+    EndOfLife,
+    end_of_life_for,
+    judge_advisory,
+    step_down,
+    version_tuple,
+    worst,
+)
 from app.scanners.ecosystems import (
     ECOSYSTEM_LABELS,
     LOCKFILES,
@@ -36,6 +48,7 @@ from app.scanners.ecosystems import (
     parse_lockfile,
     parse_manifest,
 )
+from app.scanners.npm_tree import TREE_PARSERS, NpmTree
 
 _OSV_API = "https://api.osv.dev/v1/query"
 
@@ -123,6 +136,43 @@ def _fix_versions(vuln: dict) -> list[str]:
     return out
 
 
+@dataclass
+class _Advisory:
+    vuln_id: str
+    cve_id: str | None
+    summary: str
+    severity: str           # as published
+    judged: str             # after the judgement for this repository
+    confidence: str
+    note: str | None
+    cvss: float | None
+    fixed: str | None       # first fixed version above the installed one
+
+
+@dataclass
+class _Vulnerable:
+    package: Package
+    advisories: list[_Advisory]
+    placement: Placement | None
+
+    @property
+    def severity(self) -> str:
+        severity = worst(a.judged for a in self.advisories)
+        if self.placement and self.placement.scope == "dev":
+            severity = step_down(severity, 2)
+        return severity
+
+
+def _first_fix_above(vuln: dict, installed: str) -> str | None:
+    have = version_tuple(installed)
+    above = [f for f in _fix_versions(vuln) if version_tuple(f) > have]
+    return min(above, key=version_tuple) if above else None
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
 class DepsScanner(ScannerBase):
     name = "deps"
 
@@ -132,24 +182,42 @@ class DepsScanner(ScannerBase):
 
         Returns (packages, {ecosystem: unresolved names}, {ecosystem: source file}).
         Lockfiles win over manifests: one records what is installed, the other
-        what is permitted, and only the first is what runs.
+        what is permitted, and only the first is what runs. npm lockfiles
+        also leave their dependency graph on `self.npm_tree`, and every
+        package.json on `self.npm_manifests`, for working out where a package
+        runs.
         """
-        locked: dict[str, dict[str, str]] = {}
+        locked: dict[str, dict[str, set[str]]] = {}
         pinned: dict[str, dict[str, str]] = {}
         loose: dict[str, set[str]] = {}
         sources: dict[str, str] = {}
+        lock_sources: dict[str, str] = {}
+        self.npm_tree: NpmTree | None = None
+        self.npm_manifests: dict[str, dict] = {}
 
-        for path in self.repo_path.rglob("*"):
+        for path in sorted(self.repo_path.rglob("*")):
             if not path.is_file() or self._is_ignored(path):
                 continue
             name = path.name.lower()
 
             if name in LOCKFILES:
                 ecosystem, found = parse_lockfile(path)
-                if found:
-                    locked.setdefault(ecosystem, {}).update(found)
-                    sources.setdefault(ecosystem, self._relative(path))
+                versions = locked.setdefault(ecosystem, {})
+                for pkg, version in found.items():
+                    versions.setdefault(pkg, set()).add(version)
+                tree = self._npm_tree_from(path) if name in TREE_PARSERS else None
+                if tree is not None:
+                    for pkg, version in tree.packages:
+                        versions.setdefault(pkg, set()).add(version)
+                    if self.npm_tree is None:
+                        self.npm_tree = NpmTree()
+                    self.npm_tree.merge(tree)
+                if versions:
+                    lock_sources.setdefault(ecosystem, self._relative(path))
                 continue
+
+            if name == "package.json":
+                self.npm_manifests[self._relative(path.parent) or "."] = load_manifest(path)
 
             is_requirements = name.startswith("requirements") and name.endswith(".txt")
             if name in MANIFESTS or is_requirements:
@@ -160,12 +228,14 @@ class DepsScanner(ScannerBase):
                 loose.setdefault(ecosystem, set()).update(ranges)
                 sources.setdefault(ecosystem, self._relative(path))
 
+        sources.update(lock_sources)   # name the file the versions came from
         packages: list[Package] = []
         unresolved: dict[str, set[str]] = {}
-        for ecosystem in set(locked) | set(pinned) | set(loose):
-            resolved = {**pinned.get(ecosystem, {}), **locked.get(ecosystem, {})}
+        for ecosystem in sorted(set(locked) | set(pinned) | set(loose)):
+            resolved: dict[str, set[str]] = {n: {v} for n, v in pinned.get(ecosystem, {}).items() if v}
+            resolved.update({n: vs for n, vs in locked.get(ecosystem, {}).items() if vs})
             packages.extend(
-                Package(ecosystem, n, v) for n, v in resolved.items() if v
+                Package(ecosystem, n, v) for n, vs in sorted(resolved.items()) for v in sorted(vs) if v
             )
             still_loose = {n for n in loose.get(ecosystem, set()) if n not in resolved}
             if still_loose:
@@ -173,43 +243,208 @@ class DepsScanner(ScannerBase):
 
         return packages, unresolved, sources
 
+    def _npm_tree_from(self, path) -> NpmTree | None:
+        try:
+            tree = TREE_PARSERS[path.name.lower()](path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            return None
+        if tree is None:
+            return None
+        # Importer keys are relative to the lockfile; make them relative to the repo.
+        base = self._relative(path.parent)
+        if base and base != ".":
+            def rebase(key: str) -> str:
+                return base if key in (".", "") else f"{base}/{key}"
+
+            for imp in tree.importers.values():
+                imp.links_runtime = {rebase(k) for k in imp.links_runtime}
+                imp.links_dev = {rebase(k) for k in imp.links_dev}
+            tree.importers = {rebase(k): v for k, v in tree.importers.items()}
+        return tree
+
+    def _judge(self, pkg: Package, vulns: list[dict], placement: Placement | None) -> list[_Advisory]:
+        out: list[_Advisory] = []
+        for vuln in vulns:
+            severity, cvss, _, _ = _severity_for(vuln)
+            summary = (vuln.get("summary") or vuln.get("details") or "").strip().splitlines()[0:1]
+            text = f"{vuln.get('summary', '')}\n{vuln.get('details', '')}"
+            judgement = judge_advisory(severity, text, browser_only=bool(placement and placement.browser_only))
+            aliases = vuln.get("aliases", []) or []
+            out.append(_Advisory(
+                vuln_id=vuln.get("id", "UNKNOWN"),
+                cve_id=next((a for a in aliases if a.startswith("CVE-")), None),
+                summary=(summary[0] if summary else "No summary published")[:240],
+                severity=severity, judged=judgement.severity, confidence=judgement.confidence,
+                note=judgement.note, cvss=cvss, fixed=_first_fix_above(vuln, pkg.version),
+            ))
+        order = {s: i for i, s in enumerate(reversed(SEVERITY_ORDER))}
+        return sorted(out, key=lambda a: (order.get(a.judged, 9), -(a.cvss or 0), a.vuln_id))
+
     def scan(self) -> list[RawFinding]:
-        findings: list[RawFinding] = []
         packages, unresolved, sources = self._collect()
+        npm = build_npm_context(self.repo_path, self.npm_tree, self.npm_manifests)
 
+        vulnerable: list[_Vulnerable] = []
         for pkg in packages:
-            for vuln in _query_osv(pkg.name, pkg.version, pkg.ecosystem):
-                vuln_id = vuln.get("id", "UNKNOWN")
-                aliases = vuln.get("aliases", []) or []
-                cve_id = next((a for a in aliases if a.startswith("CVE-")), None)
-                severity, cvss, confidence, basis = _severity_for(vuln)
+            vulns = _query_osv(pkg.name, pkg.version, pkg.ecosystem)
+            if not vulns:
+                continue
+            placement = npm.place(pkg.name) if pkg.ecosystem == "npm" else None
+            vulnerable.append(_Vulnerable(pkg, self._judge(pkg, vulns, placement), placement))
 
-                summary = vuln.get("summary", "Vulnerable dependency detected")
-                details = vuln.get("details", "")
-                fixes = _fix_versions(vuln)
-                fix_hint = f"Upgrade to {fixes[0]}" if fixes else "Upgrade to the latest version"
-                source = sources.get(pkg.ecosystem, "dependencies")
+        findings: list[RawFinding] = []
+        findings.extend(self._end_of_life(packages, vulnerable, npm, sources))
+        findings.extend(self._package_finding(v, sources) for v in vulnerable)
+        findings.extend(self._unresolved(unresolved, sources))
+        return findings
 
-                findings.append(RawFinding(
-                    scanner=self.name,
-                    severity=severity,
-                    category="dependencies",
-                    title=f"{pkg.name}@{pkg.version} — {vuln_id}",
-                    description=(
-                        f"{summary}\n\n{details}\n\n"
-                        f"Ecosystem: {ECOSYSTEM_LABELS.get(pkg.ecosystem, pkg.ecosystem)} "
-                        f"({pkg.ecosystem}). Severity basis: {basis}.\n"
-                        f"Resolved from {source}."
-                    ).strip(),
-                    file_path=source,
-                    evidence=f"{pkg.name}@{pkg.version}",
-                    remediation=f"{fix_hint}. See: https://osv.dev/vulnerability/{vuln_id}",
-                    cve_id=cve_id,
-                    cvss_score=cvss,
-                    extra={"confidence": confidence, "vuln_id": vuln_id,
-                           "ecosystem": pkg.ecosystem},
-                ))
+    # ── Findings ──────────────────────────────────────────────────────────────
 
+    def _package_finding(self, v: _Vulnerable, sources: dict[str, str]) -> RawFinding:
+        pkg, advisories, placement = v.package, v.advisories, v.placement
+        severity = v.severity
+        top = next(a for a in advisories if a.judged == worst(x.judged for x in advisories))
+        confidence = top.confidence
+        context: list[str] = []
+        if placement and placement.scope == "dev":
+            confidence = "low"
+            context.append(
+                "Only development, build or install tooling depends on this package, so it "
+                "does not ship to users. Severity is lowered two steps; it still matters on "
+                "developer machines and CI.")
+        elif placement and not placement.direct and placement.via:
+            if confidence == "high":
+                confidence = "medium"
+            context.append(
+                f"Pulled in by {', '.join(placement.via)}. The installed version is certain; "
+                "whether your code reaches the vulnerable function is not.")
+        if placement and placement.browser_only:
+            context.append("Only browser bundles use this package.")
+
+        lines = []
+        for a in advisories:
+            rating = a.severity if a.judged == a.severity else f"{a.severity}, counted as {a.judged}: {a.note}"
+            ref = " · ".join(x for x in (a.cve_id, f"CVSS {a.cvss}" if a.cvss else None) if x)
+            fix = f" Fixed in {a.fixed}." if a.fixed else " No fixed release yet."
+            summary = a.summary if a.summary.endswith((".", "!", "?")) else a.summary + "."
+            lines.append(f"- {a.vuln_id}{f' ({ref})' if ref else ''}, {rating}. {summary}{fix}")
+
+        fixes = [a.fixed for a in advisories if a.fixed]
+        target = max(fixes, key=version_tuple) if fixes else None
+        unfixed = [a.vuln_id for a in advisories if not a.fixed]
+        if target:
+            remediation = f"Upgrade {pkg.name} to {target} or later; that clears every advisory listed"
+            if unfixed:
+                remediation = (f"Upgrade {pkg.name} to {target} or later. {', '.join(unfixed)} "
+                               "has no fixed release yet")
+        else:
+            remediation = f"No fixed release of {pkg.name} exists yet; watch the advisories or replace the package"
+        if placement and placement.via and not placement.direct:
+            remediation += f". If it cannot be upgraded directly, upgrade {placement.via[0]}"
+
+        n = len(advisories)
+        label = ECOSYSTEM_LABELS.get(pkg.ecosystem, pkg.ecosystem)
+        source = sources.get(pkg.ecosystem, "dependencies")
+        dev = " (dev only)" if placement and placement.scope == "dev" else ""
+        return RawFinding(
+            scanner=self.name,
+            severity=severity,
+            category="dependencies",
+            title=f"{pkg.name}@{pkg.version} — {_count(n, 'known vulnerability', 'known vulnerabilities')}{dev}",
+            description="\n\n".join([
+                f"{_count(n, 'published advisory affects', 'published advisories affect')} "
+                f"{pkg.name} {pkg.version}.",
+                *context,
+                "\n".join(lines),
+                f"Ecosystem: {label} ({pkg.ecosystem}). Resolved from {source}.",
+            ]),
+            file_path=source,
+            evidence=f"{pkg.name}@{pkg.version}",
+            remediation=f"{remediation}. See: https://osv.dev/vulnerability/{top.vuln_id}",
+            cve_id=top.cve_id or next((a.cve_id for a in advisories if a.cve_id), None),
+            cvss_score=max((a.cvss for a in advisories if a.cvss is not None), default=None),
+            extra={
+                "confidence": confidence, "vuln_id": top.vuln_id,
+                "vuln_ids": [a.vuln_id for a in advisories], "ecosystem": pkg.ecosystem,
+                **({"scope": placement.scope, "browser_only": placement.browser_only,
+                    "via": placement.via} if placement else {}),
+            },
+        )
+
+    def _end_of_life(
+        self, packages: list[Package], vulnerable: list[_Vulnerable], npm: NpmContext,
+        sources: dict[str, str],
+    ) -> list[RawFinding]:
+        """One finding per unsupported framework, absorbing what only it pulls in."""
+        findings: list[RawFinding] = []
+        seen: set[str] = set()
+        for pkg in packages:
+            eol = end_of_life_for(pkg.ecosystem, pkg.name, pkg.version)
+            if not eol or eol.label in seen:
+                continue
+            seen.add(eol.label)
+            names = {p.name for p in packages if p.ecosystem == eol.ecosystem}
+            family = eol.family(names)
+            folded = [
+                v for v in vulnerable
+                if v.package.ecosystem == eol.ecosystem and (
+                    v.package.name in family
+                    or (eol.ecosystem == "npm" and npm.only_through(v.package.name, family))
+                )
+            ]
+            for v in folded:
+                vulnerable.remove(v)
+            findings.append(self._eol_finding(eol, pkg, folded, npm, sources))
+        return findings
+
+    def _eol_finding(
+        self, eol: EndOfLife, pkg: Package, folded: list[_Vulnerable], npm: NpmContext,
+        sources: dict[str, str],
+    ) -> RawFinding:
+        advisories = sum(len(v.advisories) for v in folded)
+        worst_seen = worst(v.severity for v in folded) if folded else "info"
+        severity = "high" if SEVERITY_ORDER.index(worst_seen) >= SEVERITY_ORDER.index("high") else "medium"
+        placement = npm.place(pkg.name) if pkg.ecosystem == "npm" else None
+        if placement and placement.scope == "dev":
+            severity = step_down(severity, 2)
+        major = ".".join(str(x) for x in version_tuple(pkg.version)[: len(eol.supported_from)]) or pkg.version
+        parts = [
+            f"{eol.label} {major} (installed: {pkg.name} {pkg.version}) stopped receiving security "
+            f"fixes {eol.since}. New vulnerabilities in it will not be patched.",
+        ]
+        if folded:
+            parts.append(
+                f"{_count(len(folded), 'vulnerable package', 'vulnerable packages')} with "
+                f"{_count(advisories, 'known advisory', 'known advisories')} "
+                f"sit under it and go away with the upgrade, so they are listed here rather than "
+                f"as separate findings:")
+            parts.append("\n".join(
+                f"- {v.package.name}@{v.package.version}: {_count(len(v.advisories), 'advisory', 'advisories')}, "
+                f"worst {v.severity} ({', '.join(a.vuln_id for a in v.advisories[:3])}"
+                f"{', ...' if len(v.advisories) > 3 else ''})"
+                for v in sorted(folded, key=lambda v: (-SEVERITY_ORDER.index(v.severity), v.package.name))
+            ))
+        return RawFinding(
+            scanner=self.name,
+            severity=severity,
+            category="dependencies",
+            title=f"{eol.label} {major} is past end of life",
+            description="\n\n".join(parts),
+            file_path=sources.get(pkg.ecosystem, "dependencies"),
+            evidence=f"{pkg.name}@{pkg.version}",
+            remediation=(
+                f"Upgrade to {eol.upgrade_to}. Read the migration guide first: a new major "
+                "version has breaking changes, so run the test suite against it before deploying."
+            ),
+            extra={
+                "confidence": "high", "ecosystem": pkg.ecosystem, "end_of_life": eol.label,
+                "vuln_ids": [a.vuln_id for v in folded for a in v.advisories],
+                "folded_packages": [f"{v.package.name}@{v.package.version}" for v in folded],
+            },
+        )
+
+    def _unresolved(self, unresolved: dict[str, set[str]], sources: dict[str, str]) -> list[RawFinding]:
+        findings: list[RawFinding] = []
         for ecosystem, names in unresolved.items():
             shown = ", ".join(sorted(names)[:12])
             more = f" and {len(names) - 12} more" if len(names) > 12 else ""
@@ -237,5 +472,4 @@ class DepsScanner(ScannerBase):
                 ),
                 extra={"confidence": "high", "ecosystem": ecosystem},
             ))
-
         return findings

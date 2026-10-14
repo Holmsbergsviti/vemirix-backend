@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from app.scanners.base import RawFinding, ScannerBase
-from app.scanners.polyglot.context import FileContext, is_comment
+from app.scanners.polyglot.context import FileContext, is_comment, parameterised_template_lines
 from app.scanners.polyglot.flow import SourceFile, analyse, parse
 from app.scanners.polyglot.rules import RULES, Rule
 from app.scanners.python.secrets import _TEST_FILENAME
@@ -50,6 +50,43 @@ _MAX_FILE_BYTES = 1_000_000
 _MAX_LINE_CHARS = 2_000   # longer than this is minified or data, not code
 _EVIDENCE_CHARS = 300
 _SAME_ISSUE_SPAN = 3      # lines within which one taint rule's hits are one issue
+
+# SSRF needs the customer to choose *where* the request goes. A URL whose
+# scheme and host are written into the code -- `https://api.telegram.org/bot${token}`
+# -- sends customer input only into the path, and the host cannot change. The
+# literal (or a constant holding one) must reach a `/` after the host: without
+# it, `${BASE}${input}` could still become `https://api.telegram.org@evil.test`.
+_URL_CONSTANT = re.compile(
+    r"""(?:\b(?:const|let|var|final|static|val)\s+(?:[\w<>\[\]]+\s+)?)?\b(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*\w+\s*)?:?=\s*"""
+    r"""(?P<q>["'`])(?P<url>https?://[^"'`$/\s{}]+(?:/[^"'`$\s{}]*)?)(?P=q)"""
+)
+_FIXED_HOST_LITERAL = re.compile(r"""^[f$@]?["'`]https?://[^"'`$/\s{}#]+/""")
+
+
+def _url_constants(text: str) -> dict[str, str]:
+    return {m.group("name"): m.group("url") for m in _URL_CONSTANT.finditer(text)}
+
+
+# A constant at the start of the URL argument: `${BASE}`, `BASE + "`,
+# f"{BASE}" / $"{BASE}", "#{BASE}". What follows the match is the next
+# literal character of the URL.
+_CONSTANT_PREFIX = re.compile(
+    r"""^(?:`\$\{\s*(?P<a>[\w$]+)\s*\}|(?P<b>[A-Za-z_$][\w$]*)\s*\+\s*["'`]|[f$]?"\{(?P<c>\w+)\}|"#\{(?P<d>\w+)\})"""
+)
+
+
+def _fixed_host(after_call: str, constants: dict[str, str]) -> bool:
+    """Does the first argument start with a scheme, a host, and then a path?"""
+    arg = after_call.lstrip()
+    if _FIXED_HOST_LITERAL.match(arg):
+        return True
+    m = _CONSTANT_PREFIX.match(arg)
+    url = constants.get(m.group("a") or m.group("b") or m.group("c") or m.group("d")) if m else None
+    if not url:
+        return False
+    # Either the constant already contains a path, or the URL continues with one.
+    return "/" in url.split("://", 1)[1] or arg[m.end():].startswith("/")
+
 
 _RULES_BY_LANGUAGE: dict[str, tuple[Rule, ...]] = {
     lang: tuple(r for r in RULES if lang in r.languages) for lang in SUPPORTED_LANGUAGES
@@ -114,6 +151,8 @@ class PolyglotSASTScanner(ScannerBase):
         defined_at = {fn.line: fn.name for fn in src.defs}
         rules = _RULES_BY_LANGUAGE[language]
         active = [r for r in rules if not (r.file_unless and r.file_unless.search(text))]
+        url_constants = _url_constants(text)
+        bound_sql = parameterised_template_lines(lines) if language == "javascript" else set()
 
         out: list[RawFinding] = []
         reported: dict[str, int] = {}
@@ -134,6 +173,10 @@ class PolyglotSASTScanner(ScannerBase):
                 tainted = ctx.tainted(subject, lineno)
                 if rule.when == "tainted" and not tainted:
                     continue
+                if rule.cwe == 918 and _fixed_host(line[match.end():], url_constants):
+                    continue
+                if rule.when == "spliced" and rule.cwe == 89 and lineno in bound_sql:
+                    continue  # prisma.$queryRaw`...${x}` binds x as a parameter
                 if rule.when == "spliced" and not ctx.dynamic(line, values_only=True):
                     continue
                 if rule.when == "dynamic" and not (tainted or ctx.dynamic(line)):

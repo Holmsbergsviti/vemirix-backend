@@ -277,3 +277,61 @@ def test_a_function_named_like_a_sink_is_not_a_call_to_it(tmp_path: Path):
 ])
 def test_quiet_forms_found_on_real_code(language, code):
     assert _scan(code, language) == []
+
+
+# ── Botsmith false positives (14.10.2026) ─────────────────────────────────────
+
+@pytest.mark.parametrize("call", [
+    "const res = await fetch(`${BASE}/bot${req.body.token}/getMe`);",
+    "const res = await fetch(`https://api.telegram.org/bot${req.body.token}/getMe`);",
+    "const res = await fetch(BASE + '/bot' + req.body.token);",
+])
+def test_ssrf_needs_the_customer_to_choose_the_host(call):
+    """The token reaches only the path of a request to a host written in the code."""
+    code = f'const BASE = "https://api.telegram.org";\n{call}'
+    assert "VX-JS-SSRF" not in _scan(code, "javascript")
+
+
+@pytest.mark.parametrize("call", [
+    "const res = await fetch(req.body.url);",
+    "const res = await fetch(`https://${req.body.host}/x`);",
+    # No slash after the constant's host: `@evil.test` in the input moves it.
+    "const res = await fetch(`${BASE}${req.body.path}`);",
+])
+def test_ssrf_still_reported_when_the_host_can_move(call):
+    code = f'const BASE = "https://api.telegram.org";\n{call}'
+    assert "VX-JS-SSRF" in _scan(code, "javascript")
+
+
+def test_prisma_tagged_template_binds_its_values():
+    code = "\n".join([
+        "const id = req.params.id;",
+        "const rows = await prisma.$queryRaw<",
+        "  { tag: string }[]",
+        '>`SELECT tag FROM "Subscriber"',
+        '  WHERE "botId" = ${id} ORDER BY tag`;',
+        "const one = await sql`SELECT * FROM users WHERE id = ${id}`;",
+    ])
+    assert "VX-SQL" not in _scan(code, "javascript")
+
+
+@pytest.mark.parametrize("line", [
+    "const rows = await prisma.$queryRawUnsafe(`SELECT * FROM t WHERE name = '${req.query.q}'`);",
+    "const rows = await pool.query(`SELECT * FROM t WHERE name = '${req.query.q}'`);",
+    "const rows = await prisma.$queryRaw`SELECT * FROM t WHERE name = '${Prisma.raw(req.query.q)}'`;",
+])
+def test_untagged_or_raw_sql_templates_are_still_reported(line):
+    assert {"VX-SQL", "VX-SQL-RAW"} & set(_scan(line, "javascript"))
+
+
+def test_secret_fallback_is_reported_and_a_guard_clears_it():
+    from app.scanners.polyglot.fallbacks import SecretFallbackScanner
+
+    scanner = SecretFallbackScanner(Path("."), ignore=IgnoreRules())
+    bad = "const secret = process.env.JWT_SECRET || 'dev_secret_change_me';"
+    assert [f.line_start for f in scanner.scan_source(bad, "javascript", "server.ts")] == [1]
+    guarded = "if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET is required');\n" + bad
+    assert scanner.scan_source(guarded, "javascript", "server.ts") == []
+    assert scanner.scan_source("const port = process.env.PORT || '3000';", "javascript", "s.ts") == []
+    assert scanner.scan_source("key = os.getenv('API_KEY', '')", "python", "s.py") == []
+    assert scanner.scan_source("SECRET_KEY = os.environ.get('SECRET_KEY', 'insecure')", "python", "s.py")
