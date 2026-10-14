@@ -13,6 +13,8 @@ Wraps Bandit. Two things are deliberately not passed through unchanged:
 
 - Checks that fire on correct code (see _SKIP_TESTS). A tool that flags the
   secure form of a call teaches developers to ignore it.
+- Findings whose check cannot tell the risky form from the harmless one, where
+  the surrounding code can (see app.scanners.python.triage).
 - Bandit's severity, where it is a generic default rather than a judgement
   about a web service (see _SEVERITY_OVERRIDES). Bandit rates SQL injection
   MEDIUM; in a multi-tenant API it is the most exploitable thing in the file.
@@ -24,6 +26,7 @@ import subprocess
 
 from app.scanners.base import RawFinding, ScannerBase
 from app.scanners.polyglot import SUPPORTED_LANGUAGES, PolyglotSASTScanner
+from app.scanners.python.triage import drop_reason
 
 # Bandit severity/confidence → canonical mapping
 _SEV_MAP = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
@@ -42,6 +45,12 @@ _HARDCODED_PASSWORD_REASON = (
 _SKIP_TESTS: dict[str, str] = {
     "B101": "assert_used — pytest suites are built on assert; the signal is zero.",
     "B404": "import_subprocess — importing the module is not a finding.",
+    "B104": (
+        "hardcoded_bind_all_interfaces — a container has to bind 0.0.0.0 to "
+        "receive traffic, and the network boundary belongs to the orchestrator. "
+        "It fires in every containerised service and in every library that "
+        "compares a host against the wildcard address."
+    ),
     "B603": (
         "subprocess_without_shell_equals_true — fires on subprocess.run([...]), "
         "which is the recommended secure form. Flagging it punishes the fix."
@@ -56,6 +65,24 @@ _SKIP_TESTS: dict[str, str] = {
     "B106": _HARDCODED_PASSWORD_REASON,
     "B107": _HARDCODED_PASSWORD_REASON,
 }
+
+# Import-only blacklist checks. Each module also has a call check that fires
+# where it is actually used (B301/B302 pickle and marshal, B312 telnetlib,
+# B313-B320 the XML parsers, B321 ftplib), so the import reported the same
+# problem twice -- or, when the dangerous call is never made, a problem that
+# is not there. B411-B415 have no call counterpart and stay on.
+_IMPORT_ONLY_REASON = "importing the module is not a finding; the call check for it reports the use."
+_SKIP_TESTS.update({
+    "B401": f"import_telnetlib — {_IMPORT_ONLY_REASON}",
+    "B402": f"import_ftplib — {_IMPORT_ONLY_REASON}",
+    "B403": f"import_pickle — {_IMPORT_ONLY_REASON}",
+    "B405": f"import_xml_etree — {_IMPORT_ONLY_REASON}",
+    "B406": f"import_xml_sax — {_IMPORT_ONLY_REASON}",
+    "B407": f"import_xml_expat — {_IMPORT_ONLY_REASON}",
+    "B408": f"import_xml_minidom — {_IMPORT_ONLY_REASON}",
+    "B409": f"import_xml_pulldom — {_IMPORT_ONLY_REASON}",
+    "B410": f"import_lxml — {_IMPORT_ONLY_REASON}",
+})
 
 # Where Bandit's default severity does not match exploitability in a service.
 _SEVERITY_OVERRIDES: dict[str, tuple[str, str]] = {
@@ -219,13 +246,16 @@ class SASTScanner(ScannerBase):
             if rel and self.ignore.matches(rel):
                 continue
 
+            line = issue.get("line_number")
+            if drop_reason(test_id, file_path, line):
+                continue
+
             text = issue.get("issue_text", "")
             override = _SEVERITY_OVERRIDES.get(test_id)
             if override:
                 severity, why = override
                 text = f"{text}\n\nSeverity set by Vemirix: {why}"
 
-            line = issue.get("line_number")
             code = issue.get("code", "").strip()
             test_name = issue.get("test_name", "")
             cwe = issue.get("issue_cwe", {})

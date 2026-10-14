@@ -24,21 +24,34 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 13.10.2026 against `evals/corpus` and `evals/history` (18 cases, 99
+Recorded 14.10.2026 against `evals/corpus` and `evals/history` (18 cases, 99
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
-| **Precision** | **94.8%** | |
+| **Precision** | **100%** | |
 | **Recall** | **92.9%** | 92 of 99 real issues found. |
-| F1 | 93.9% | |
-| Reports per issue | 1.05 | |
+| F1 | 96.3% | |
+| Reports per issue | 1.00 | |
 | True positives | 92 | |
 | False negatives | 7 | |
-| False positives | 5 | |
+| False positives | 0 | |
 | Duplicates | 0 | |
 
-The rise is `sast_crossfile`: request input read in one file and misused in
+The rise is the five `sast_web` false positives, all Bandit: two bare imports
+(`B403`, `B405`) and a container binding `0.0.0.0` (`B104`) are now skipped,
+and `random` for an avatar colour (`B311`) and parsing the service's own
+config (`B314`) are dropped after reading the code around them. The rules are
+written to be general, and their effect on 23 real libraries is recorded in
+`docs/scanning.md` under *Static analysis findings we drop after a second
+look*. Precision of 100% here means the work list is now the seven misses,
+not that the scanner is quiet everywhere: the corpus only has five Python
+traps of this kind.
+
+The baseline before it (13.10.2026, 18 cases, 99 issues) read 94.8% precision
+and 92.9% recall.
+
+That baseline's rise was `sast_crossfile`: request input read in one file and misused in
 another, once per polyglot language, with traps for the shapes that made
 cross-file tracking noisy on real code (a `Guid` or `long` parameter, a
 library-style method name, PHP's upload temp path). It scores 100% and was
@@ -94,7 +107,8 @@ what the scanners already handle:
   and a container binding `0.0.0.0`. It also rates `pickle.loads` on a request
   body as medium.
 
-Those seven misses and five false positives are the work list. The three
+Those seven misses and five false positives were the work list; the five
+false positives were fixed on 14.10.2026. The three
 Bandit-blind classes are also the clearest statement of what the Phase v3
 agent has to do that pattern matching cannot.
 

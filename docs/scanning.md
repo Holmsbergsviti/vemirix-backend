@@ -416,7 +416,32 @@ each for a stated reason — the full text lives in `_SKIP_TESTS` in
 | `B404` import_subprocess | Importing a module is not a finding. |
 | `B603` subprocess_without_shell | Fires on `subprocess.run([...])`, the recommended secure form. Flagging it punishes the fix. |
 | `B607` partial_path | PATH hygiene, not a security boundary, and it lands on the same line as B603. |
+| `B104` bind_all_interfaces | A container has to bind `0.0.0.0` to receive traffic; the network boundary is the orchestrator's. It also fires wherever a library compares a host against the wildcard address. |
+| `B401`–`B410` import of telnetlib, ftplib, pickle, the XML parsers, lxml | Importing a module is not a finding. Each has a call check (`B301`, `B312`, `B313`–`B320`, `B321`) that reports the actual use, so the import only ever doubled it. `B411`–`B415` have no call counterpart and stay on. |
 | `B105`/`B106`/`B107` hardcoded_password | The secrets scanner owns this. It has the value and the identifier, so it can tell a credential from a placeholder; Bandit sees only a string next to a password-ish name, which is why it reports the emoji-table entry `"secret": "㊙"` as a hardcoded password. |
+
+## Static analysis findings we drop after a second look
+
+Two Bandit checks match a call by name and cannot tell the risky use from the
+harmless one. Vemirix reads the code around each finding
+(`app/scanners/python/triage.py`) and drops it only when that code shows it
+is harmless. If the file cannot be read or parsed, the finding is kept.
+
+| Check | Kept when | Dropped when |
+|---|---|---|
+| `B311` `random` module | The statement, or the function or class around it, names a secret (token, password, nonce, salt, session, reset, csrf, otp…); it draws from a `string.ascii_*`/`digits` alphabet; it asks for raw bits (`getrandbits`, `randbytes`); or it creates a `random.Random()` whose use cannot be seen. | None of those: retry jitter, load balancing, a placeholder colour. |
+| `B313`–`B320` XML parsing | The document is anything a caller could supply. | Every document parsed on the line is a string or path fixed in the code: a literal, `__file__`, a module constant assigned once, or `os.path`/`pathlib` joins of those. No attacker supplies the XML, so XXE does not apply. |
+
+Measured on 14.10.2026 against 23 libraries this project installs (Redis,
+SQLAlchemy, Jinja, pip, dnspython, uvicorn, WeasyPrint and others), Bandit
+reported 300 findings. The skips above removed 27 (14 pickle imports, 7 XML
+imports, 6 wildcard binds) and the second look dropped 50 of the 54 `B311`s,
+none of which generated a secret: backoff jitter, picking a cluster node,
+lorem-ipsum text, temp-file suffixes. The four kept are a random string from
+`string.ascii_lowercase`, two WebSocket ping payloads from `getrandbits`, and
+passlib's fallback `random.Random()`, which it uses for salts. None of the
+`B314`s in that set parse a fixed path (WeasyPrint parses SVG it was handed),
+so all five stay.
 
 ## Severity we override
 
