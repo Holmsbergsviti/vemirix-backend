@@ -75,13 +75,27 @@ class Settings(BaseSettings):
         return f"{self.frontend_url}/auth/github/callback"
 
     # ── AI Providers ───────────────────────────────────────────────────────
-    ai_default_provider: Literal["openai", "anthropic"] = "openai"
+    ai_default_provider: Literal["openai", "anthropic", "ollama"] = "openai"
     ai_default_model_profile: Literal["fast", "balanced", "best"] = "balanced"
 
     openai_api_key: str = ""
     openai_model_fast: str = "gpt-4o-mini"
     openai_model_balanced: str = "gpt-4o"
     openai_model_best: str = "gpt-4o"
+
+    # A local model served by Ollama (free; nothing leaves your machines), or
+    # any other server speaking the OpenAI chat API: set the base URL and,
+    # if it needs one, a key. One model serves every profile unless the
+    # per-profile names are set. It must support tool calling for the triage
+    # agent (qwen2.5-coder, qwen3, llama3.1 and later do).
+    ollama_base_url: str = "http://localhost:11434/v1"
+    ollama_api_key: str = ""
+    ollama_model: str = "qwen2.5-coder:7b"
+    ollama_model_fast: str = ""
+    ollama_model_balanced: str = ""
+    ollama_model_best: str = ""
+    # Local models are slow on a CPU; one request may take minutes.
+    ollama_timeout_seconds: float = 600.0
 
     anthropic_api_key: str = ""
     anthropic_model_fast: str = "claude-haiku-5-5"
@@ -90,7 +104,8 @@ class Settings(BaseSettings):
 
     # AI triage agent (app/ai/agent/triage.py): reviews static-analysis
     # findings against the code and checks for SSRF, path traversal and
-    # unverified JWTs. Runs only when a provider key is configured.
+    # unverified JWTs. Runs when the default provider is usable: an API key
+    # for openai/anthropic, or a reachable server for ollama.
     ai_triage_enabled: bool = True
     ai_triage_model_profile: Literal["fast", "balanced", "best"] = "balanced"
     ai_triage_max_tokens: int = 400_000

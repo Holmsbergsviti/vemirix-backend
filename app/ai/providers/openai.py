@@ -38,11 +38,29 @@ _MODELS = {
 }
 
 
+def _usage(resp) -> tuple[int, int]:
+    """Token counts; some OpenAI-compatible servers leave them out."""
+    usage = getattr(resp, "usage", None)
+    if usage is None:
+        return 0, 0
+    return usage.prompt_tokens or 0, usage.completion_tokens or 0
+
+
+def _strip_fences(raw: str) -> str:
+    """Small local models sometimes wrap JSON in a ``` block despite being told not to."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0]
+    return text.strip() or "{}"
+
+
 class OpenAIProvider(LLMProvider):
     name = "openai"
 
     def __init__(self, api_key: str | None = None) -> None:
         self._client = AsyncOpenAI(api_key=api_key or settings.openai_api_key)
+        self._models = _MODELS
 
     @retry(
         retry=retry_if_exception_type(RateLimitError),
@@ -52,7 +70,7 @@ class OpenAIProvider(LLMProvider):
     async def generate_text(
         self, system: str, prompt: str, model_profile: str = "balanced", max_tokens: int = 1024
     ) -> tuple[str, int, int]:
-        model = _MODELS.get(model_profile, _MODELS["balanced"])
+        model = self._models.get(model_profile, self._models["balanced"])
         try:
             resp = await self._client.chat.completions.create(
                 model=model,
@@ -64,8 +82,8 @@ class OpenAIProvider(LLMProvider):
                 temperature=0.2,
             )
             text = resp.choices[0].message.content or ""
-            usage = resp.usage
-            return text, usage.prompt_tokens, usage.completion_tokens
+            pt, ct = _usage(resp)
+            return text, pt, ct
         except Exception as e:
             raise AIProviderError(f"OpenAI text generation failed: {e}") from e
 
@@ -82,7 +100,7 @@ class OpenAIProvider(LLMProvider):
         model_profile: str = "balanced",
         max_tokens: int = 2048,
     ) -> tuple[T, int, int]:
-        model = _MODELS.get(model_profile, _MODELS["balanced"])
+        model = self._models.get(model_profile, self._models["balanced"])
         schema_hint = json.dumps(schema.model_json_schema(), indent=2)
         full_system = (
             f"{system}\n\n"
@@ -102,9 +120,9 @@ class OpenAIProvider(LLMProvider):
                 response_format={"type": "json_object"},
             )
             raw = resp.choices[0].message.content or "{}"
-            usage = resp.usage
-            parsed = schema.model_validate_json(raw)
-            return parsed, usage.prompt_tokens, usage.completion_tokens
+            pt, ct = _usage(resp)
+            parsed = schema.model_validate_json(_strip_fences(raw))
+            return parsed, pt, ct
         except Exception as e:
             raise AIProviderError(f"OpenAI JSON generation failed: {e}") from e
 
@@ -121,7 +139,7 @@ class OpenAIProvider(LLMProvider):
         model_profile: str = "balanced",
         max_tokens: int = 16000,
     ) -> ToolTurn:
-        model = _MODELS.get(model_profile, _MODELS["balanced"])
+        model = self._models.get(model_profile, self._models["balanced"])
         messages: list[dict] = [{"role": "system", "content": system}]
         for entry in conversation.entries:
             if isinstance(entry, str):
@@ -183,8 +201,8 @@ class OpenAIProvider(LLMProvider):
             text=msg.content or "",
             tool_calls=calls,
             stop_reason=stop,
-            prompt_tokens=resp.usage.prompt_tokens,
-            completion_tokens=resp.usage.completion_tokens,
+            prompt_tokens=_usage(resp)[0],
+            completion_tokens=_usage(resp)[1],
             raw=raw,
         )
 
@@ -194,3 +212,29 @@ class OpenAIProvider(LLMProvider):
             return True
         except Exception:
             return False
+
+
+class OllamaProvider(OpenAIProvider):
+    """
+    A local model through Ollama's OpenAI-compatible API. Free to run.
+
+    Works with any server that speaks the OpenAI chat API (vLLM, LM Studio,
+    llama.cpp's server, or a hosted one) by pointing OLLAMA_BASE_URL at it.
+    """
+
+    name = "ollama"
+
+    def __init__(self, api_key: str | None = None) -> None:
+        self._client = AsyncOpenAI(
+            base_url=settings.ollama_base_url,
+            # The client requires a key; Ollama ignores it.
+            api_key=api_key or settings.ollama_api_key or "ollama",
+            timeout=settings.ollama_timeout_seconds,
+            max_retries=1,
+        )
+        default = settings.ollama_model
+        self._models = {
+            "fast": settings.ollama_model_fast or default,
+            "balanced": settings.ollama_model_balanced or default,
+            "best": settings.ollama_model_best or default,
+        }
