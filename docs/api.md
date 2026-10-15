@@ -346,6 +346,7 @@ Modes (`app/core/modes.py`):
 | `standard` (default) | every scanner: secrets, dependencies, static analysis, git history window, passive deployment check | no |
 | `deep` | standard + triage agent, explanations, executive summary, fix plan | yes |
 | `pr` | secrets + dependencies + static analysis on `branch`, keeping only the findings it introduces against `base_ref` | no |
+| `live` | standard + active probing of the running site (DAST) | no |
 
 `pr` mode takes an optional `base_ref` (the base branch to diff against;
 defaults to the repository's default branch). The base branch is scanned the
@@ -353,6 +354,16 @@ same way and its findings are subtracted, so only what the branch introduces is
 reported. `base_ref` must differ from `branch`, or the request is `422`; it is
 ignored by the other modes. If the base cannot be cloned, the scan reports every
 finding on the branch rather than hiding any.
+
+`live` mode is standard plus *active* inspection of the deployed site: it sends
+the running site real requests (method enumeration via `OPTIONS`, and one
+harmless reflection marker), where every other scanner only reads. Because that
+is different in kind, it runs under three locks: a server kill switch
+(`LIVE_SCANS_ENABLED`, off by default), the repository must have a deployment
+URL, and the host's ownership must be verified (as for the passive deployment
+check). Every request it sends is written to the `web_scan_requests` audit log.
+When the kill switch is off, `live` is `422`. See `docs/scanning.md` for what it
+does and does not send.
 
 `safe`, the old default, is accepted and stored as `standard`. Any other value
 is `422`. `deep` is `422` when no AI provider is configured and `402

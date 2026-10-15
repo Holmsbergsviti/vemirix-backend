@@ -52,8 +52,24 @@ def test_what_each_mode_runs():
     # and is the only diff-only mode.
     assert (pr.sast, pr.history, pr.deployment, pr.ai) == (True, False, False, False)
     assert pr.diff_only and not any(
-        MODES[m].diff_only for m in ("quick", "standard", "deep")
+        MODES[m].diff_only for m in ("quick", "standard", "deep", "live")
     )
+    # live is standard plus active web probing, and is the only active_web mode.
+    live = MODES["live"]
+    assert (live.sast, live.history, live.deployment, live.ai) == (True, True, True, False)
+    assert live.active_web and not any(
+        MODES[m].active_web for m in ("quick", "standard", "deep", "pr")
+    )
+
+
+def test_live_is_off_unless_the_server_turns_it_on(monkeypatch):
+    # The kill switch, not a plan, gates live mode: off by default, so the
+    # reason is a server fact and a bigger budget does not change it.
+    monkeypatch.setattr(settings, "live_scans_enabled", False)
+    reason = unavailable_reason(MODES["live"], get_budget("team"))
+    assert reason and "turned off" in reason
+    monkeypatch.setattr(settings, "live_scans_enabled", True)
+    assert unavailable_reason(MODES["live"], get_budget("free")) is None
 
 
 def test_legacy_and_unknown_modes_read_as_standard():
@@ -84,11 +100,14 @@ async def test_list_modes(client: AsyncClient, auth_headers, monkeypatch):
     resp = await client.get("/api/v1/scans/modes", headers=auth_headers)
     assert resp.status_code == 200, resp.text
     modes = {m["mode"]: m for m in resp.json()}
-    assert list(modes) == ["quick", "standard", "deep", "pr"]
+    assert list(modes) == ["quick", "standard", "deep", "pr", "live"]
     assert modes["quick"]["available"] and modes["standard"]["available"]
     assert modes["pr"]["available"] and modes["pr"]["reason"] is None
     assert not modes["deep"]["available"]
     assert modes["deep"]["reason"]
+    # live is off by default (kill switch), so it is offered but not available.
+    assert not modes["live"]["available"]
+    assert modes["live"]["reason"] and "turned off" in modes["live"]["reason"]
 
 
 @pytest.mark.asyncio
@@ -146,6 +165,35 @@ async def test_unknown_mode_refused(
     # for it now is asking for something that does not exist yet.
     assert resp.status_code == 422, resp.text
     enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_live_refused_when_the_kill_switch_is_off(
+    client: AsyncClient, auth_headers, test_workspace, db_session, monkeypatch
+):
+    monkeypatch.setattr(settings, "live_scans_enabled", False)
+    repo = await _repo(db_session, test_workspace)
+    with patch("app.workers.queue.enqueue_scan", new_callable=AsyncMock) as enqueue:
+        resp = await client.post(
+            "/api/v1/scans", json={"repo_id": repo.id, "mode": "live"}, headers=auth_headers,
+        )
+    # Off is a server-configuration fact, not a plan limit: 422, not 402.
+    assert resp.status_code == 422, resp.text
+    enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_live_accepted_when_the_kill_switch_is_on(
+    client: AsyncClient, auth_headers, test_workspace, db_session, monkeypatch
+):
+    monkeypatch.setattr(settings, "live_scans_enabled", True)
+    repo = await _repo(db_session, test_workspace)
+    with patch("app.workers.queue.enqueue_scan", new_callable=AsyncMock):
+        resp = await client.post(
+            "/api/v1/scans", json={"repo_id": repo.id, "mode": "live"}, headers=auth_headers,
+        )
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["mode"] == "live"
 
 
 @pytest.mark.asyncio

@@ -241,7 +241,10 @@ async def create_scan_job(
 
     reason = unavailable_reason(spec, budget)
     if reason:
-        if not ai_configured():
+        # Live disabled and "deep needs an AI provider" are server-configuration
+        # facts, not plan limits: a bigger plan would not change them, so they
+        # are a 422, not a 402. Only "deep is not in your plan" is a plan limit.
+        if (spec.active_web and not settings.live_scans_enabled) or not ai_configured():
             raise ValidationError(reason)
         raise PlanLimitError(reason, detail={"mode": mode, "plan": budget.plan})
 

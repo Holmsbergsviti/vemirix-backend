@@ -114,6 +114,12 @@ class Settings(BaseSettings):
     clone_base_dir: str = str(Path(tempfile.gettempdir()) / "vemirix-clones")
     max_concurrent_scans_per_workspace: int = 3
 
+    # ── Live (active DAST) scanning ────────────────────────────────────────
+    # The kill switch for Live mode. Off by default: active probing of a
+    # running site is opt-in per server. Setting it back to false halts every
+    # live scan at once, whatever a workspace has configured.
+    live_scans_enabled: bool = False
+
     # ── JWT ────────────────────────────────────────────────────────────────
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30

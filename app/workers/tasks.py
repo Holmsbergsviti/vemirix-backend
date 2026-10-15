@@ -174,6 +174,97 @@ async def _scan_deployment(db, repo: Repo) -> list:
     return result.findings
 
 
+async def _scan_active(db, repo: Repo, job: ScanJob) -> list:
+    """
+    Actively probe the running deployment (DAST).
+
+    This sends the site real requests, so it runs under three locks, checked
+    here before a single request leaves:
+
+    1. The kill switch (`settings.live_scans_enabled`). Off by default.
+    2. The repository must have a deployment URL to probe.
+    3. Domain ownership must still be verified for that host.
+
+    Each lock that stops the scan returns an explanatory info finding rather
+    than silence: a user who asked for a live scan and got no web findings
+    should be able to tell "nothing wrong" from "never looked". Every request
+    that is sent is written to the audit log (`web_scan_requests`).
+    """
+    from app.models.web_scan_request import WebScanRequest
+    from app.scanners.base import RawFinding
+    from app.scanners.web.active import run_active_scan
+    from app.services.web import safe_http
+    from app.services.web.ownership import DomainNotVerifiedError, require_verified
+
+    def _skipped(title: str, body: str, remediation: str) -> list:
+        return [RawFinding(
+            scanner="web", severity="info", category="other",
+            title=title, description=body, remediation=remediation,
+            extra={"confidence": "high"},
+        )]
+
+    if not settings.live_scans_enabled:
+        return _skipped(
+            "The live scan did not run",
+            "Live (active) scanning is turned off on this server, so the running "
+            "site was not probed. Only passive and code checks ran.",
+            "Enable live scans on the server (LIVE_SCANS_ENABLED), then rescan.",
+        )
+
+    if not repo.deployed_url:
+        return _skipped(
+            "There was nothing to probe",
+            "Live mode probes a running deployment, but this repository has no "
+            "deployment URL configured.",
+            "Set the repository's deployment URL, then run a live scan.",
+        )
+
+    hostname = repo.deployed_url.replace("https://", "").replace("http://", "").split("/")[0]
+
+    try:
+        await require_verified(db, repo.workspace_id, hostname)
+    except DomainNotVerifiedError as exc:
+        logger.warning("Active scan skipped", hostname=hostname, reason=str(exc))
+        return _skipped(
+            f"The deployment at {hostname} was not probed",
+            f"A live scan sends real traffic, so it only runs against a domain "
+            f"whose ownership is verified: {exc}",
+            f"Re-verify {hostname} under the workspace's domains, then rescan.",
+        )
+
+    import httpx
+
+    audited: list = []
+    async with httpx.AsyncClient(
+        timeout=safe_http.DEFAULT_TIMEOUT, follow_redirects=False
+    ) as client:
+        async def fetch(url: str, method: str = "GET"):
+            return await safe_http.fetch(url, client=client, method=method)
+
+        result = await run_active_scan(hostname, fetch)
+        audited = result.requests
+
+    # One audit row per request actually sent, whatever its outcome.
+    for req in audited:
+        db.add(WebScanRequest(
+            id=new_uuid(),
+            scan_job_id=job.id,
+            workspace_id=repo.workspace_id,
+            host=hostname,
+            method=req.method,
+            path=req.path,
+            status_code=req.status_code,
+        ))
+
+    logger.info(
+        "Deployment actively scanned", hostname=hostname,
+        findings=len(result.findings), requests=len(audited),
+    )
+    for note in result.notes:
+        logger.info("Active scan note", hostname=hostname, note=note)
+    return result.findings
+
+
 async def run_scan(ctx: dict, scan_job_id: str) -> None:
     """Main scan pipeline. Executed by the ARQ worker."""
     async with AsyncSessionLocal() as db:
@@ -256,6 +347,11 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # from when it was configured: domains change hands.
             if mode.deployment:
                 raw_findings.extend(await _scan_deployment(db, repo))
+
+            # Live mode only: actively probe the running site (DAST). Gated by
+            # the kill switch and domain ownership, both re-checked inside.
+            if mode.active_web:
+                raw_findings.extend(await _scan_active(db, repo, job))
 
             # Normalize
             canonical: list[CanonicalFinding] = normalize(raw_findings)
