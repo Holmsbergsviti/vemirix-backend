@@ -7,18 +7,57 @@ Purpose:
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 import httpx
 
 from app.core.config import settings
-from app.core.errors import UnauthorizedError
+from app.core.errors import GitHubAuthError, UnauthorizedError
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
 _GH_API = "https://api.github.com"
 _GH_OAUTH = "https://github.com/login/oauth"
+
+
+@dataclass(frozen=True)
+class GitHubGrant:
+    """What GitHub hands back for a code or a refresh token."""
+
+    access_token: str
+    scope: str
+    # Both None for a token that does not expire (classic OAuth app).
+    refresh_token: str | None = None
+    expires_at: datetime | None = None
+
+    @classmethod
+    def from_response(cls, data: dict) -> GitHubGrant:
+        expires_in = data.get("expires_in")
+        return cls(
+            access_token=data["access_token"],
+            scope=data.get("scope", ""),
+            refresh_token=data.get("refresh_token") or None,
+            expires_at=(
+                datetime.now(UTC) + timedelta(seconds=int(expires_in)) if expires_in else None
+            ),
+        )
+
+
+def _raise_for_status(resp: httpx.Response) -> None:
+    """`raise_for_status`, except a dead GitHub token becomes a typed error.
+
+    Without this a revoked or expired token surfaced as an unhandled
+    HTTPStatusError, i.e. a bare 500, and the dashboard could only guess why.
+    """
+    if resp.status_code == 401:
+        raise GitHubAuthError(
+            "Your GitHub authorization has expired or was revoked. "
+            "Sign in with GitHub again to reconnect it."
+        )
+    resp.raise_for_status()
 
 
 class GitHubService:
@@ -39,30 +78,45 @@ class GitHubService:
         query = "&".join(f"{k}={v}" for k, v in params.items())
         return f"{_GH_OAUTH}/authorize?{query}"
 
-    async def exchange_code(self, code: str) -> tuple[str, str]:
-        """Exchange OAuth code for (access_token, scope)."""
+    async def _token_request(self, form: dict[str, str]) -> dict:
         async with httpx.AsyncClient() as client:
             resp = await client.post(
                 f"{_GH_OAUTH}/access_token",
                 data={
                     "client_id": settings.github_client_id,
                     "client_secret": settings.github_client_secret,
-                    "code": code,
-                    "redirect_uri": settings.github_redirect_uri,
+                    **form,
                 },
                 headers={"Accept": "application/json"},
                 timeout=15.0,
             )
-        data = resp.json()
+        return resp.json()
+
+    async def exchange_code(self, code: str) -> GitHubGrant:
+        """Exchange an OAuth code for a grant."""
+        data = await self._token_request(
+            {"code": code, "redirect_uri": settings.github_redirect_uri}
+        )
         if "error" in data:
             raise UnauthorizedError(f"GitHub OAuth error: {data.get('error_description', data['error'])}")
-        return data["access_token"], data.get("scope", "")
+        return GitHubGrant.from_response(data)
+
+    async def refresh_grant(self, refresh_token: str) -> GitHubGrant:
+        """Trade a refresh token for a new grant. GitHub rotates the refresh token too."""
+        data = await self._token_request(
+            {"grant_type": "refresh_token", "refresh_token": refresh_token}
+        )
+        if "error" in data or "access_token" not in data:
+            raise GitHubAuthError(
+                "Your GitHub authorization has expired. Sign in with GitHub again to reconnect it."
+            )
+        return GitHubGrant.from_response(data)
 
     async def get_authenticated_user(self, access_token: str) -> dict:
         resp = await self._client.get(
             "/user", headers={"Authorization": f"Bearer {access_token}"}
         )
-        resp.raise_for_status()
+        _raise_for_status(resp)
         return resp.json()
 
     async def list_repos(self, access_token: str, page: int = 1, per_page: int = 50) -> list[dict]:
@@ -72,7 +126,7 @@ class GitHubService:
             params={"per_page": per_page, "page": page, "sort": "updated", "affiliation": "owner,collaborator"},
             headers={"Authorization": f"Bearer {access_token}"},
         )
-        resp.raise_for_status()
+        _raise_for_status(resp)
         return resp.json()
 
     async def get_repo(self, access_token: str, owner: str, repo: str) -> dict:
@@ -80,7 +134,7 @@ class GitHubService:
             f"/repos/{owner}/{repo}",
             headers={"Authorization": f"Bearer {access_token}"},
         )
-        resp.raise_for_status()
+        _raise_for_status(resp)
         return resp.json()
 
     async def list_branches(
@@ -94,7 +148,7 @@ class GitHubService:
                 params={"per_page": 100, "page": page},
                 headers={"Authorization": f"Bearer {access_token}"},
             )
-            resp.raise_for_status()
+            _raise_for_status(resp)
             batch = resp.json()
             branches.extend(batch)
             if len(batch) < 100:
@@ -109,7 +163,7 @@ class GitHubService:
         )
         if resp.status_code == 404:
             return False
-        resp.raise_for_status()
+        _raise_for_status(resp)
         return True
 
     async def get_clone_url(self, access_token: str, owner: str, repo: str) -> str:

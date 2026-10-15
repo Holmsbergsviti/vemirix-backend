@@ -12,9 +12,10 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DBDep
-from app.core.errors import NotFoundError
+from app.core.errors import GitHubAuthError
 from app.models.user import GitHubIdentity
 from app.services.github_service import GitHubService
+from app.services.github_tokens import usable_token
 
 router = APIRouter(prefix="/github", tags=["github"])
 
@@ -42,10 +43,11 @@ async def list_github_repos(
         select(GitHubIdentity).where(GitHubIdentity.user_id == current_user.id)
     )
     if not identity:
-        raise NotFoundError("No GitHub account connected. Please authenticate via GitHub OAuth.")
+        raise GitHubAuthError("No GitHub account is connected. Sign in with GitHub to connect one.")
 
-    gh = GitHubService()
-    repos = await gh.list_repos(identity.access_token, page=page, per_page=per_page)
+    token = await usable_token(db, identity)
+    async with GitHubService() as gh:
+        repos = await gh.list_repos(token, page=page, per_page=per_page)
     return [
         GithubRepoOut(
             id=r["id"],

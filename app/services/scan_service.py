@@ -19,6 +19,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.core.errors import (
     ForbiddenError,
+    GitHubAuthError,
     NotFoundError,
     PlanLimitError,
     RateLimitError,
@@ -30,9 +31,9 @@ from app.core.plans import ScanBudget, get_budget
 from app.db.base import new_uuid
 from app.models.repo import Repo
 from app.models.scan_job import ScanJob, ScanStatus
-from app.models.user import GitHubIdentity
 from app.models.workspace import WorkspaceMember
 from app.services.github_service import GitHubService
+from app.services.github_tokens import workspace_token
 
 logger = get_logger(__name__)
 
@@ -81,7 +82,9 @@ async def list_branches(db: AsyncSession, repo_id: str, user_id: str) -> tuple[R
     repo = await _assert_repo_access(db, repo_id, user_id)
     token = await _resolve_github_token(db, repo.workspace_id)
     if not token:
-        raise NotFoundError("No workspace member has a GitHub account connected.")
+        raise GitHubAuthError(
+            "No workspace member has a working GitHub connection. Sign in with GitHub to reconnect."
+        )
     async with GitHubService() as gh:
         branches = await gh.list_branches(token, repo.owner, repo.name)
     names = [b["name"] for b in branches if b.get("name")]
@@ -114,22 +117,8 @@ async def _assert_branch_exists(db: AsyncSession, repo: Repo, branch: str) -> No
 
 
 async def _resolve_github_token(db: AsyncSession, workspace_id: str) -> str | None:
-    """
-    Any workspace member's GitHub token.
-
-    Mirrors how the worker resolves a token for cloning: a repository attached
-    to a workspace is scannable by the workspace, so any member's grant will do.
-    """
-    members = await db.execute(
-        select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace_id)
-    )
-    for member in members.scalars():
-        identity = await db.scalar(
-            select(GitHubIdentity).where(GitHubIdentity.user_id == member.user_id)
-        )
-        if identity and identity.access_token:
-            return identity.access_token
-    return None
+    """Any workspace member's usable GitHub token (see `github_tokens.workspace_token`)."""
+    return await workspace_token(db, workspace_id)
 
 
 async def _enforce_repo_size(db: AsyncSession, repo: Repo, budget: ScanBudget) -> None:

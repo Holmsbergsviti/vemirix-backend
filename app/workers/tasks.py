@@ -25,7 +25,6 @@ from app.db.session import AsyncSessionLocal
 from app.models.finding import Finding
 from app.models.repo import Repo
 from app.models.scan_job import ScanJob, ScanStatus
-from app.models.user import GitHubIdentity
 from app.scanners.base import IgnoreRules
 from app.scanners.history import GitHistorySecretsScanner
 from app.scanners.normalize import CanonicalFinding, normalize
@@ -150,23 +149,15 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
 
         clone_dir: Path | None = None
         try:
-            # Get GitHub access token for this workspace
-            # Find any member's github identity token (workspace owner preferred)
-            from app.models.workspace import WorkspaceMember
-            members = await db.execute(
-                select(WorkspaceMember).where(WorkspaceMember.workspace_id == repo.workspace_id)
-            )
-            access_token = None
-            for member in members.scalars():
-                identity = await db.scalar(
-                    select(GitHubIdentity).where(GitHubIdentity.user_id == member.user_id)
-                )
-                if identity:
-                    access_token = identity.access_token
-                    break
+            # Any member's GitHub token, renewed first if it has expired.
+            from app.services.github_tokens import workspace_token
+            access_token = await workspace_token(db, repo.workspace_id)
 
             if not access_token:
-                raise RuntimeError("No GitHub access token found for workspace.")
+                raise RuntimeError(
+                    "No workspace member has a working GitHub connection. "
+                    "Sign in with GitHub again to reconnect it."
+                )
 
             from app.services.github_service import GitHubService
             gh = GitHubService()
