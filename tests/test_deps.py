@@ -108,6 +108,32 @@ LOCKFILE_CASES = [
     ("Pipfile.lock", "PyPI",
      json.dumps({"default": {"requests": {"version": "==2.19.0"}}}),
      {"requests": "2.19.0"}),
+    ("pubspec.lock", "Pub",
+     'packages:\n'
+     '  http:\n'
+     '    dependency: "direct main"\n'
+     '    description:\n'
+     '      name: http\n'
+     '    source: hosted\n'
+     '    version: "1.2.0"\n'
+     '  path_provider:\n'
+     '    dependency: transitive\n'
+     '    source: hosted\n'
+     '    version: "2.1.1"\n',
+     {"http": "1.2.0", "path_provider": "2.1.1"}),
+    ("mix.lock", "Hex",
+     '%{\n'
+     '  "plug": {:hex, :plug, "1.14.0", "hash", [:mix], [], "hexpm", "hash2"},\n'
+     '  "jason": {:hex, :jason, "1.4.1", "hash", [:mix], [], "hexpm", "hash2"},\n'
+     '}\n',
+     {"plug": "1.14.0", "jason": "1.4.1"}),
+    ("Package.resolved", "SwiftURL",
+     json.dumps({"pins": [
+         {"identity": "swift-nio", "kind": "remoteSourceControl",
+          "location": "https://github.com/apple/swift-nio.git",
+          "state": {"version": "2.62.0"}},
+     ], "version": 2}),
+     {"github.com/apple/swift-nio": "2.62.0"}),
 ]
 
 
@@ -119,6 +145,51 @@ def test_lockfile_parsers(tmp_path: Path, filename, ecosystem, content, expected
     assert found_ecosystem == ecosystem
     for name, version in expected.items():
         assert packages.get(name) == version, f"{name} in {filename}"
+
+
+def test_pubspec_lock_keeps_only_hosted_packages(tmp_path: Path):
+    """Git, path and SDK deps have no pub.dev version, so they are left out."""
+    path = tmp_path / "pubspec.lock"
+    path.write_text(
+        "packages:\n"
+        "  http:\n"
+        "    source: hosted\n"
+        "    version: \"1.2.0\"\n"
+        "  my_pkg:\n"
+        "    source: git\n"
+        "    version: \"0.0.0\"\n"
+        "  flutter:\n"
+        "    source: sdk\n"
+        "    version: \"0.0.0\"\n"
+    )
+    _, packages = parse_lockfile(path)
+    assert packages == {"http": "1.2.0"}
+
+
+def test_mix_lock_keeps_only_hex_packages(tmp_path: Path):
+    """A :git dependency has no Hex release to look up."""
+    path = tmp_path / "mix.lock"
+    path.write_text(
+        '%{\n'
+        '  "plug": {:hex, :plug, "1.14.0", "h", [:mix], [], "hexpm", "h2"},\n'
+        '  "my_dep": {:git, "https://github.com/me/my_dep.git", "abc123", []},\n'
+        '}\n'
+    )
+    _, packages = parse_lockfile(path)
+    assert packages == {"plug": "1.14.0"}
+
+
+def test_package_resolved_v1_and_branch_pins(tmp_path: Path):
+    """v1 nests pins under object.pins; a branch pin has no version to use."""
+    path = tmp_path / "Package.resolved"
+    path.write_text(json.dumps({"object": {"pins": [
+        {"package": "swift-nio", "repositoryURL": "https://github.com/apple/swift-nio.git",
+         "state": {"version": "2.62.0"}},
+        {"package": "edge", "repositoryURL": "https://github.com/x/edge.git",
+         "state": {"branch": "main", "revision": "deadbeef"}},
+    ]}, "version": 1}))
+    _, packages = parse_lockfile(path)
+    assert packages == {"github.com/apple/swift-nio": "2.62.0"}
 
 
 def test_go_versions_are_normalised_for_osv():

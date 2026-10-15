@@ -63,6 +63,9 @@ live — see below.
 | PHP | yes | Packagist | yes (Vemirix rules) |
 | C# / .NET (incl. Razor) | yes | NuGet | yes (Vemirix rules) |
 | Rust | yes | crates.io | no |
+| Swift | yes | SwiftPM (Package.resolved) | no |
+| Dart / Flutter | yes | Pub (pubspec.lock) | no |
+| Elixir / Erlang | yes | Hex (mix.lock) | no |
 | Everything else | yes | no | no |
 
 Secret detection is language-agnostic and always was — an AWS key looks the

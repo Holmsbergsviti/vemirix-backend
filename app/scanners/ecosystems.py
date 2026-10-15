@@ -504,6 +504,102 @@ def parse_version_catalog(text: str) -> tuple[dict[str, str], set[str]]:
     return pinned, loose
 
 
+# ── Dart / Flutter (Pub) ─────────────────────────────────────────────────────
+
+def parse_pubspec_lock(text: str) -> dict[str, str]:
+    """
+    `pubspec.lock`, the Dart/Flutter lockfile (YAML):
+
+        packages:
+          http:
+            dependency: "direct main"
+            source: hosted
+            version: "1.2.0"
+
+    Only `source: hosted` packages live on pub.dev, which is what OSV's `Pub`
+    ecosystem covers. Git, path and SDK dependencies have no pub.dev version to
+    look up, so they are left out rather than guessed at.
+    """
+    import yaml
+
+    try:
+        data = yaml.safe_load(text) or {}
+    except Exception:
+        return {}
+    packages = (data.get("packages") or {}) if isinstance(data, dict) else {}
+    out: dict[str, str] = {}
+    for name, meta in packages.items():
+        if not isinstance(meta, dict) or meta.get("source") != "hosted":
+            continue
+        # The published name is in `description.name` when present; the map key
+        # can be an alias.
+        desc = meta.get("description")
+        pub_name = desc.get("name") if isinstance(desc, dict) and desc.get("name") else name
+        version = str(meta.get("version") or "")
+        if pub_name and version:
+            out[str(pub_name)] = version
+    return out
+
+
+# ── Elixir / Erlang (Hex) ────────────────────────────────────────────────────
+
+# `"name": {:hex, :package, "1.2.3", ...}` — only :hex entries are on hex.pm,
+# which OSV's `Hex` ecosystem covers. :git / :path entries have no Hex version.
+_MIX_HEX = re.compile(
+    r'"[^"]+"\s*:\s*\{\s*:hex\s*,\s*:([A-Za-z0-9_]+)\s*,\s*"([^"]+)"'
+)
+
+
+def parse_mix_lock(text: str) -> dict[str, str]:
+    """`mix.lock`, the Elixir lockfile (Elixir map literal of Hex releases)."""
+    return {name: version for name, version in _MIX_HEX.findall(text)}
+
+
+# ── Swift (SwiftPM) ──────────────────────────────────────────────────────────
+
+def _swift_package_name(url: str) -> str:
+    """
+    OSV's `SwiftURL` ecosystem names a package by its source URL with the
+    scheme and any `.git` suffix removed, e.g. `github.com/apple/swift-nio`.
+    """
+    url = url.strip()
+    url = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", url)   # https://, http://, git://
+    url = re.sub(r"^git@([^:]+):", r"\1/", url)             # git@github.com:owner/repo
+    return url.removesuffix(".git").rstrip("/")
+
+
+def parse_package_resolved(text: str) -> dict[str, str]:
+    """
+    `Package.resolved`, the SwiftPM lockfile (JSON). Both layouts:
+
+    - v1 nests pins under `object.pins`, each with `repositoryURL` and
+      `state.version`.
+    - v2/v3 use a top-level `pins` list, each with `location` and
+      `state.version`.
+
+    A pin held to a branch or a bare revision has no `state.version`; it is
+    left out rather than guessed at.
+    """
+    try:
+        data = json.loads(text)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    pins = data.get("pins")
+    if pins is None:
+        pins = (data.get("object") or {}).get("pins")
+    out: dict[str, str] = {}
+    for pin in pins or []:
+        if not isinstance(pin, dict):
+            continue
+        url = pin.get("location") or pin.get("repositoryURL")
+        version = (pin.get("state") or {}).get("version")
+        if url and version:
+            out[_swift_package_name(str(url))] = str(version)
+    return out
+
+
 # ── Registry ───────────────────────────────────────────────────────────────
 
 # filename (lowercased) -> (OSV ecosystem, parser returning {name: version})
@@ -528,6 +624,9 @@ LOCKFILES: dict[str, tuple[str, Callable[[str], dict[str, str]]]] = {
     "composer.lock": ("Packagist", parse_composer_lock),
     "packages.lock.json": ("NuGet", parse_nuget_lock),
     "gradle.lockfile": ("Maven", parse_gradle_lockfile),
+    "pubspec.lock": ("Pub", parse_pubspec_lock),
+    "mix.lock": ("Hex", parse_mix_lock),
+    "package.resolved": ("SwiftURL", parse_package_resolved),
 }
 
 # filename -> (ecosystem, parser returning ({name: version}, {unresolved names}))
@@ -547,6 +646,7 @@ ECOSYSTEM_LABELS = {
     "PyPI": "Python", "npm": "JavaScript / TypeScript", "Go": "Go",
     "RubyGems": "Ruby", "crates.io": "Rust", "Packagist": "PHP",
     "NuGet": ".NET", "Maven": "Java / Kotlin",
+    "Pub": "Dart / Flutter", "Hex": "Elixir / Erlang", "SwiftURL": "Swift",
 }
 
 
