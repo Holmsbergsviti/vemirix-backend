@@ -14,9 +14,12 @@ grants more than the plan allows.
 - deep:     standard plus the AI layer: the triage agent, explanations,
             executive summary and fix plan. Needs an AI provider and, unless
             that provider is a local model, a plan with an AI budget.
+- pr:       secrets, dependencies and static analysis on a branch, reporting
+            only the findings it introduces against its base branch. No
+            history, no deployed site, no AI. A fast gate for a pull request.
 
-PR (diff-only) and live (dynamic testing) modes are on the roadmap; the
-`aggressive` name is kept for the latter and is not accepted until it exists.
+The live (dynamic testing) mode is still on the roadmap; the `aggressive` name
+is kept for it and is not accepted until it exists.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ class ScanMode:
     QUICK = "quick"
     STANDARD = "standard"
     DEEP = "deep"
+    PR = "pr"
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,8 @@ class ModeSpec:
     history: bool
     deployment: bool
     ai: bool
+    # Scan the branch against a base and keep only the findings it introduces.
+    diff_only: bool = False
 
 
 MODES: dict[str, ModeSpec] = {
@@ -67,6 +73,15 @@ MODES: dict[str, ModeSpec] = {
             "explains them and writes a fix plan. Slower, uses AI tokens."
         ),
         sast=True, history=True, deployment=True, ai=True,
+    ),
+    ScanMode.PR: ModeSpec(
+        name=ScanMode.PR,
+        label="Pull request",
+        description=(
+            "Secrets, dependencies and static analysis on a branch, reporting "
+            "only the findings it introduces against its base. A fast PR gate."
+        ),
+        sast=True, history=False, deployment=False, ai=False, diff_only=True,
     ),
 }
 

@@ -38,6 +38,53 @@ from app.services.storage_service import is_s3_backend, upload_pdf
 logger = get_logger(__name__)
 
 
+def _file_scanner_classes(mode) -> list:
+    """The checkout scanners a mode runs, in order."""
+    classes = [SecretsScanner, DepsScanner]
+    if mode.sast:
+        classes.append(SASTScanner)
+    return classes
+
+
+def _run_scanners(scanner_classes: list, clone_dir: Path, ignore) -> list:
+    """Run each scanner over a checkout, skipping any that fail."""
+    raw: list = []
+    for scanner_cls in scanner_classes:
+        try:
+            raw.extend(scanner_cls(clone_dir, ignore=ignore).scan())
+            logger.info("Scanner complete", scanner=scanner_cls.name, count=len(raw))
+        except Exception as e:
+            logger.warning("Scanner failed", scanner=scanner_cls.name, error=str(e))
+    return raw
+
+
+async def _base_fingerprints(clone_url: str, base_ref: str, scanner_classes: list) -> set[str]:
+    """
+    Fingerprints of the findings already present on `base_ref`.
+
+    A pr-mode scan reports only what a branch introduces, so the base branch is
+    cloned and scanned with the same scanners, and its findings are subtracted
+    from the branch's. Fails open: if the base cannot be cloned, an empty set is
+    returned and every finding on the branch is treated as new, which over-reports
+    rather than hiding a real problem.
+    """
+    base_dir = Path(tempfile.mkdtemp(prefix="vemirix-base-", dir=settings.clone_base_dir))
+    try:
+        try:
+            await _clone_repo(clone_url, base_dir, depth=1, branch=base_ref)
+        except Exception as e:
+            logger.warning(
+                "PR base clone failed; reporting all branch findings as new",
+                base_ref=base_ref, error=str(e),
+            )
+            return set()
+        ignore = IgnoreRules.for_repo(base_dir)
+        raw = _run_scanners(scanner_classes, base_dir, ignore)
+        return {cf.fingerprint for cf in normalize(raw)}
+    finally:
+        shutil.rmtree(base_dir, ignore_errors=True)
+
+
 async def _clone_repo(
     clone_url: str, target_dir: Path, depth: int = 1, branch: str | None = None
 ) -> str:
@@ -182,15 +229,8 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # built-in defaults) is read once and handed to each scanner, so
             # every scanner honours exactly the same exclusions.
             ignore = IgnoreRules.for_repo(clone_dir)
-            raw_findings = []
-            scanners = [SecretsScanner, DepsScanner] + ([SASTScanner] if mode.sast else [])
-            for scanner_cls in scanners:
-                try:
-                    scanner = scanner_cls(clone_dir, ignore=ignore)
-                    raw_findings.extend(scanner.scan())
-                    logger.info("Scanner complete", scanner=scanner_cls.name, count=len(raw_findings))
-                except Exception as e:
-                    logger.warning("Scanner failed", scanner=scanner_cls.name, error=str(e))
+            scanners = _file_scanner_classes(mode)
+            raw_findings = _run_scanners(scanners, clone_dir, ignore)
 
             # Credentials removed from the code but still in old commits. The
             # tree scan's results say which values are still present, so those
@@ -220,6 +260,18 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # Normalize
             canonical: list[CanonicalFinding] = normalize(raw_findings)
             logger.info("Findings normalized", count=len(canonical))
+
+            # pr mode: keep only the findings this branch introduces against its
+            # base. The base branch is scanned the same way and its findings are
+            # subtracted by fingerprint.
+            if mode.diff_only and job.base_ref:
+                base_fps = await _base_fingerprints(clone_url, job.base_ref, scanners)
+                before = len(canonical)
+                canonical = [cf for cf in canonical if cf.fingerprint not in base_fps]
+                logger.info(
+                    "PR diff applied", base_ref=job.base_ref,
+                    kept=len(canonical), dropped=before - len(canonical),
+                )
 
             # AI reasoning
             engine = AIEngine()

@@ -214,12 +214,26 @@ async def create_scan_job(
     user_id: str,
     mode: str = DEFAULT_MODE,
     branch: str | None = None,
+    base_ref: str | None = None,
 ) -> ScanJob:
     repo = await _assert_repo_access(db, repo_id, user_id)
     spec = MODES.get(mode)
     if spec is None:
         raise ValidationError(f"{mode!r} is not a scan mode. Use one of: {', '.join(MODES)}.")
     branch = validate_branch_name(branch) if branch else repo.default_branch
+
+    # A diff-only mode (pr) needs a base to compare against. Default it to the
+    # repository's default branch, and refuse a scan that would diff a branch
+    # against itself -- that has nothing new to report.
+    if spec.diff_only:
+        base_ref = validate_branch_name(base_ref) if base_ref else repo.default_branch
+        if base_ref == branch:
+            raise ValidationError(
+                f"{spec.label} mode compares a branch against a different base; "
+                f"{branch!r} is also the base. Scan another branch, or set a different base."
+            )
+    else:
+        base_ref = None
 
     # Workspace.plan does not exist yet, so every workspace gets the configured
     # default. When the column lands this becomes `workspace.plan`.
@@ -235,6 +249,8 @@ async def create_scan_job(
     await _enforce_repo_size(db, repo, budget)
     if branch != repo.default_branch:
         await _assert_branch_exists(db, repo, branch)
+    if base_ref and base_ref != repo.default_branch:
+        await _assert_branch_exists(db, repo, base_ref)
 
     job = ScanJob(
         id=new_uuid(),
@@ -243,6 +259,7 @@ async def create_scan_job(
         status=ScanStatus.QUEUED,
         mode=mode,
         branch=branch,
+        base_ref=base_ref,
     )
     db.add(job)
     await db.flush()
@@ -257,7 +274,7 @@ async def create_scan_job(
 
     logger.info(
         "Scan job created", job_id=job.id, repo_id=repo_id, branch=branch, mode=mode,
-        plan=budget.plan,
+        base_ref=base_ref, plan=budget.plan,
     )
     return job
 
