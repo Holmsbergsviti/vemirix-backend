@@ -154,7 +154,15 @@ with a private email address has no email on record.
 
 ### `GET /github/repos?page=1&per_page=50`
 Lists GitHub repos accessible to the authenticated user. Requires a connected
-GitHub identity; returns `404` if the user has never authorized GitHub.
+GitHub identity. An expiring GitHub token (GitHub App user tokens last eight
+hours) is renewed first with the stored refresh token.
+
+Returns `403` with `"error": "github_reauth_required"` when there is no
+GitHub identity, or its grant has expired, been revoked, or cannot be renewed.
+The Vemirix session is still valid in that case, so this is deliberately not
+`401`: the client should offer "Sign in with GitHub", not sign the user out.
+The branch listing (`GET /workspaces/{id}/repos/{id}/branches`) uses the same
+error.
 
 **Response `200`:** array of
 ```json
@@ -572,7 +580,7 @@ Two other shapes exist and clients should handle all three:
 | `400` | Validation error |
 | `402` | Plan limit exceeded — valid request, under-provisioned account |
 | `401` | Missing or invalid token |
-| `403` | Forbidden (insufficient role) |
+| `403` | Forbidden (insufficient role), or `github_reauth_required` (GitHub grant lapsed) |
 | `404` | Resource not found |
 | `409` | Conflict (e.g. duplicate email) |
 | `422` | Request body failed schema validation |

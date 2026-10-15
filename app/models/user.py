@@ -7,7 +7,9 @@ Purpose:
 """
 from __future__ import annotations
 
-from sqlalchemy import Boolean, ForeignKey, String, Text
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.crypto import EncryptedText
@@ -54,6 +56,14 @@ class GitHubIdentity(Base, TimestampMixin):
     # that is a type and not a helper you have to remember to call.
     access_token: Mapped[str] = mapped_column(EncryptedText, nullable=False)
     token_scope: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set only when GitHub issues expiring user tokens (a GitHub App with
+    # token expiration on, which is GitHub's default for new apps): the access
+    # token then dies after eight hours and this pair is how it is renewed.
+    # A classic OAuth app token never expires and leaves both empty.
+    refresh_token: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     user: Mapped[User] = relationship("User", back_populates="github_identity")
 
