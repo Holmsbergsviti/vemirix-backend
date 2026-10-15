@@ -42,12 +42,18 @@ def ai_key(monkeypatch):
 
 
 def test_what_each_mode_runs():
-    quick, standard, deep = MODES["quick"], MODES["standard"], MODES["deep"]
+    quick, standard, deep, pr = (MODES["quick"], MODES["standard"], MODES["deep"], MODES["pr"])
     assert (quick.sast, quick.history, quick.deployment, quick.ai) == (False,) * 4
     assert (standard.sast, standard.history, standard.deployment, standard.ai) == (
         True, True, True, False,
     )
     assert (deep.sast, deep.history, deep.deployment, deep.ai) == (True,) * 4
+    # pr runs the checkout scanners but no history, no deployed site and no AI,
+    # and is the only diff-only mode.
+    assert (pr.sast, pr.history, pr.deployment, pr.ai) == (True, False, False, False)
+    assert pr.diff_only and not any(
+        MODES[m].diff_only for m in ("quick", "standard", "deep")
+    )
 
 
 def test_legacy_and_unknown_modes_read_as_standard():
@@ -78,8 +84,9 @@ async def test_list_modes(client: AsyncClient, auth_headers, monkeypatch):
     resp = await client.get("/api/v1/scans/modes", headers=auth_headers)
     assert resp.status_code == 200, resp.text
     modes = {m["mode"]: m for m in resp.json()}
-    assert list(modes) == ["quick", "standard", "deep"]
+    assert list(modes) == ["quick", "standard", "deep", "pr"]
     assert modes["quick"]["available"] and modes["standard"]["available"]
+    assert modes["pr"]["available"] and modes["pr"]["reason"] is None
     assert not modes["deep"]["available"]
     assert modes["deep"]["reason"]
 
@@ -158,6 +165,89 @@ async def test_engine_without_ai_makes_no_model_call():
     assert result.breakdown.score > 0
     assert result.executive_summary is None and result.fix_plan is None
     assert result.usage == []
+
+
+def test_pr_mode_is_always_available():
+    # pr needs no AI provider or budget, so it can run on any deployment/plan.
+    assert unavailable_reason(MODES["pr"], get_budget("free")) is None
+
+
+@pytest.mark.asyncio
+async def test_create_pr_scan_stores_base_ref(
+    client: AsyncClient, auth_headers, test_workspace, db_session
+):
+    repo = await _repo(db_session, test_workspace)
+    with patch("app.workers.queue.enqueue_scan", new_callable=AsyncMock), \
+         patch("app.services.scan_service._assert_branch_exists", new_callable=AsyncMock):
+        resp = await client.post(
+            "/api/v1/scans",
+            json={"repo_id": repo.id, "mode": "pr", "branch": "feature", "base_ref": "main"},
+            headers=auth_headers,
+        )
+    assert resp.status_code == 202, resp.text
+    body = resp.json()
+    assert body["mode"] == "pr"
+    assert body["branch"] == "feature"
+    assert body["base_ref"] == "main"
+
+
+@pytest.mark.asyncio
+async def test_pr_scan_base_defaults_to_default_branch(
+    client: AsyncClient, auth_headers, test_workspace, db_session
+):
+    repo = await _repo(db_session, test_workspace)  # default_branch "main"
+    with patch("app.workers.queue.enqueue_scan", new_callable=AsyncMock), \
+         patch("app.services.scan_service._assert_branch_exists", new_callable=AsyncMock):
+        resp = await client.post(
+            "/api/v1/scans",
+            json={"repo_id": repo.id, "mode": "pr", "branch": "feature"},
+            headers=auth_headers,
+        )
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["base_ref"] == "main"
+
+
+@pytest.mark.asyncio
+async def test_pr_scan_refuses_branch_equal_to_base(
+    client: AsyncClient, auth_headers, test_workspace, db_session
+):
+    repo = await _repo(db_session, test_workspace)
+    # No branch and no base both default to "main", so there is nothing to diff.
+    with patch("app.workers.queue.enqueue_scan", new_callable=AsyncMock) as enqueue:
+        resp = await client.post(
+            "/api/v1/scans", json={"repo_id": repo.id, "mode": "pr"}, headers=auth_headers,
+        )
+    assert resp.status_code == 422, resp.text
+    enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_base_fingerprints_subtracts_what_is_on_the_base(tmp_path, monkeypatch):
+    from app.scanners.base import RawFinding
+    from app.workers import tasks
+
+    monkeypatch.setattr(settings, "clone_base_dir", str(tmp_path))
+    base = [
+        RawFinding(scanner="sast", severity="high", category="sast",
+                   title="Weak hash", file_path="a.py", line_start=3),
+    ]
+    with patch.object(tasks, "_clone_repo", new_callable=AsyncMock), \
+         patch.object(tasks, "_run_scanners", return_value=base):
+        fps = await tasks._base_fingerprints("url", "main", [])
+    from app.scanners.normalize import normalize
+    assert fps == {cf.fingerprint for cf in normalize(base)}
+
+
+@pytest.mark.asyncio
+async def test_base_fingerprints_fails_open_when_base_cannot_be_cloned(tmp_path, monkeypatch):
+    """A base that cannot be cloned must not hide branch findings."""
+    from app.workers import tasks
+
+    monkeypatch.setattr(settings, "clone_base_dir", str(tmp_path))
+    with patch.object(tasks, "_clone_repo", new_callable=AsyncMock,
+                      side_effect=RuntimeError("no such branch")):
+        fps = await tasks._base_fingerprints("url", "gone", [])
+    assert fps == set()
 
 
 def test_0010_rewrites_old_modes(tmp_path: Path):

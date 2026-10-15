@@ -22,10 +22,13 @@ router = APIRouter(prefix="/scans", tags=["scans"])
 
 class CreateScanRequest(BaseModel):
     repo_id: str
-    # "quick", "standard" or "deep"; see GET /scans/modes.
+    # "quick", "standard", "deep" or "pr"; see GET /scans/modes.
     mode: str = DEFAULT_MODE
     # Any branch of the repository; the default branch when omitted.
     branch: str | None = None
+    # pr mode only: the base branch to diff against. Defaults to the
+    # repository's default branch. Ignored by the other modes.
+    base_ref: str | None = None
 
     @field_validator("mode")
     @classmethod
@@ -61,6 +64,7 @@ class ScanJobOut(BaseModel):
     info_count: int
     commit_hash: str | None
     branch: str | None
+    base_ref: str | None
     started_at: str | None
     finished_at: str | None
     error_message: str | None
@@ -104,7 +108,7 @@ def _job_out(j) -> ScanJobOut:
         findings_count=j.findings_count,
         critical_count=j.critical_count, high_count=j.high_count,
         medium_count=j.medium_count, low_count=j.low_count, info_count=j.info_count,
-        commit_hash=j.commit_hash, branch=j.branch,
+        commit_hash=j.commit_hash, branch=j.branch, base_ref=j.base_ref,
         started_at=j.started_at.isoformat() if j.started_at else None,
         finished_at=j.finished_at.isoformat() if j.finished_at else None,
         error_message=j.error_message,
@@ -128,7 +132,9 @@ async def list_scan_modes(current_user: CurrentUser):
 
 @router.post("", response_model=ScanJobOut, status_code=202)
 async def create_scan(body: CreateScanRequest, current_user: CurrentUser, db: DBDep):
-    job = await create_scan_job(db, body.repo_id, current_user.id, body.mode, body.branch)
+    job = await create_scan_job(
+        db, body.repo_id, current_user.id, body.mode, body.branch, body.base_ref
+    )
     return _job_out(job)
 
 

@@ -49,7 +49,7 @@ class ScanJob(Base, TimestampMixin):
         index=True,
     )
     mode: Mapped[str] = mapped_column(
-        Enum("quick", "standard", "deep", name="scan_mode"),
+        Enum("quick", "standard", "deep", "pr", name="scan_mode"),
         default="standard",
         nullable=False,
     )
@@ -57,6 +57,8 @@ class ScanJob(Base, TimestampMixin):
     # Git context
     commit_hash: Mapped[str | None] = mapped_column(String(40), nullable=True)
     branch: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # The base branch a `pr`-mode scan is diffed against; NULL for other modes.
+    base_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     # Timing
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
