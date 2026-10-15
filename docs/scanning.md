@@ -358,6 +358,42 @@ ahead, a response still has to **look like the file it claims to be**:
 `/.git/config` and `/.git/HEAD` are collapsed into one finding. They are the
 same problem said twice.
 
+### Active probing: `live` mode
+
+`live` mode (and only `live` mode) goes one step past passive: it sends the
+site requests a browser would not, to see how it behaves. Because that is a
+different product with different weight, it runs behind three locks, every one
+checked before a single request leaves:
+
+1. **A server kill switch** — `LIVE_SCANS_ENABLED`, off by default. While it is
+   off, `live` is refused with `422` at creation, and even if a job slips
+   through, the worker re-checks and sends nothing.
+2. **Domain ownership** — the same `require_verified` gate the passive
+   deployment check uses, on the repository's configured deployment URL.
+3. **`safe_http`** — so, as everywhere else, only a publicly routable host on
+   port 80/443 is ever contacted.
+
+Even behind those locks, what it sends is deliberately mild and
+non-destructive:
+
+- An `OPTIONS` request, reading the `Allow` header to report dangerous methods
+  (`TRACE` → Cross-Site Tracing, `medium`; the write verbs `PUT`/`DELETE`/
+  `PATCH` → a surface to check, `low`). It never *calls* those methods.
+- One unique, harmless marker in a query string, flagged `medium` if the
+  response echoes it back into HTML unescaped — the shape of reflected XSS. The
+  marker is no script and no payload; it cannot change state.
+
+Budget: 8 requests. When a lock stops the scan, it says so with an `info`
+finding rather than going silent, for the same reason the passive check does.
+
+### The audit log
+
+Active scanning sends real traffic to a real site, so there is an account of
+exactly what was sent: one row per request in `web_scan_requests` (scan job,
+workspace, host, method, path, response status). Only metadata — never request
+bodies or response contents. If someone asks "what did Vemirix send my site?",
+the answer is these rows.
+
 ### The body of an exposed file is never stored
 
 A finding for an exposed `/.env` exists precisely because the file holds

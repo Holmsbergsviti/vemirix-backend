@@ -18,8 +18,11 @@ grants more than the plan allows.
             only the findings it introduces against its base branch. No
             history, no deployed site, no AI. A fast gate for a pull request.
 
-The live (dynamic testing) mode is still on the roadmap; the `aggressive` name
-is kept for it and is not accepted until it exists.
+- live:     standard plus active probing of the running site (DAST). Off by
+            default behind a kill switch (`settings.live_scans_enabled`), and
+            only ever against a domain whose ownership the workspace verified.
+
+The old `aggressive` value is still rejected; live mode is `live`.
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ class ScanMode:
     STANDARD = "standard"
     DEEP = "deep"
     PR = "pr"
+    LIVE = "live"
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,9 @@ class ModeSpec:
     ai: bool
     # Scan the branch against a base and keep only the findings it introduces.
     diff_only: bool = False
+    # Actively probe the running site (DAST), not just read it passively.
+    # Gated by the live-scans kill switch and by domain ownership.
+    active_web: bool = False
 
 
 MODES: dict[str, ModeSpec] = {
@@ -83,6 +90,16 @@ MODES: dict[str, ModeSpec] = {
         ),
         sast=True, history=False, deployment=False, ai=False, diff_only=True,
     ),
+    ScanMode.LIVE: ModeSpec(
+        name=ScanMode.LIVE,
+        label="Live",
+        description=(
+            "Standard, plus active checks against the running site: it sends the "
+            "site real requests to probe it. Only a domain you have verified, and "
+            "only when live scans are turned on."
+        ),
+        sast=True, history=True, deployment=True, ai=False, active_web=True,
+    ),
 }
 
 DEFAULT_MODE = ScanMode.STANDARD
@@ -110,6 +127,8 @@ def ai_configured() -> bool:
 
 def unavailable_reason(mode: ModeSpec, budget: ScanBudget) -> str | None:
     """Why `mode` cannot run under `budget` on this deployment, or None if it can."""
+    if mode.active_web and not settings.live_scans_enabled:
+        return "Live scans are turned off on this server."
     if not mode.ai:
         return None
     if not ai_configured():

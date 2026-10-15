@@ -22,7 +22,7 @@ router = APIRouter(prefix="/scans", tags=["scans"])
 
 class CreateScanRequest(BaseModel):
     repo_id: str
-    # "quick", "standard", "deep" or "pr"; see GET /scans/modes.
+    # "quick", "standard", "deep", "pr" or "live"; see GET /scans/modes.
     mode: str = DEFAULT_MODE
     # Any branch of the repository; the default branch when omitted.
     branch: str | None = None

@@ -47,5 +47,6 @@ from app.models import (  # noqa: F401, E402
     scan_job,
     user,
     verified_domain,
+    web_scan_request,
     workspace,
 )
