@@ -88,9 +88,23 @@ actual service names if you renamed them).
 | `ANTHROPIC_API_KEY` | *(optional)* |
 | `AI_DEFAULT_PROVIDER` | `openai`, `anthropic`, or `ollama` (free local model, see below) |
 | `STORAGE_BACKEND` | `local` for a first smoke test, or `s3` (step 6) |
+| `LIVE_SCANS_ENABLED` | `false` (default). Set `true` to allow Live (active DAST) scans — see note below |
+
+> ### `LIVE_SCANS_ENABLED` is the kill switch for Live mode
+>
+> Live mode actively probes a running site, so it is off by default. Setting
+> `LIVE_SCANS_ENABLED=true` turns it on; setting it back to `false` halts every
+> live scan at once, whatever a workspace has configured. Even when it is on, a
+> live scan still only runs against a domain the workspace has **verified**, and
+> all traffic still goes through the SSRF-safe fetcher.
+>
+> **Set it on both services.** The API reads it to offer the mode (and refuse it
+> with `422` while off); the **worker** reads it to actually run the probe. If
+> only one has it, the mode either can't be started or starts and does nothing.
 
 **`vemirix-worker` — Variables:** the same as above **except** set
 `WORKER_MODE=true`, and it does **not** need `APP_BASE_URL` / `FRONTEND_URL`.
+If you turn on `LIVE_SCANS_ENABLED`, set it here too (see the note above).
 > ### Set `ENCRYPTION_KEYS` before you deploy, not after
 >
 > Generate it with:
