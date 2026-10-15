@@ -66,6 +66,11 @@ services:
         sync: false
       - key: S3_REGION
         value: auto
+      # Live (active DAST) scanning. Off by default: flip to "true" on BOTH this
+      # service and the worker to allow it. Even then it only runs against a
+      # verified domain. See DEPLOY.md.
+      - key: LIVE_SCANS_ENABLED
+        value: "false"
 
   # ── Background Worker ───────────────────────────────────────────────────────
   - type: worker
@@ -113,6 +118,9 @@ services:
         sync: false
       - key: S3_REGION
         value: auto
+      # Must match the api service: the worker runs the active probe. See DEPLOY.md.
+      - key: LIVE_SCANS_ENABLED
+        value: "false"
 
 # ── Databases ─────────────────────────────────────────────────────────────────
 databases:
