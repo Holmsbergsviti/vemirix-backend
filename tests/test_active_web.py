@@ -141,3 +141,66 @@ async def test_the_request_budget_is_never_exceeded():
 
     await run_active_scan("example.com", fetch)
     assert calls <= MAX_REQUESTS
+
+
+# ── The verification gate, and its testing escape hatch ─────────────────────
+
+@pytest.mark.asyncio
+async def test_active_scan_requires_a_verified_domain_by_default(monkeypatch):
+    """With the escape hatch off, an unverified host is not probed."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.config import settings
+    from app.services.web.ownership import DomainNotVerifiedError
+    from app.workers import tasks
+
+    monkeypatch.setattr(settings, "live_scans_enabled", True)
+    monkeypatch.setattr(settings, "live_scans_skip_verification", False)
+    monkeypatch.setattr(
+        "app.services.web.ownership.require_verified",
+        AsyncMock(side_effect=DomainNotVerifiedError("example.com is not verified")),
+    )
+    probe = AsyncMock()
+    monkeypatch.setattr("app.scanners.web.active.run_active_scan", probe)
+
+    repo = SimpleNamespace(deployed_url="https://example.com", workspace_id="w1")
+    job = SimpleNamespace(id="j1")
+    findings = await tasks._scan_active(MagicMock(), repo, job)
+
+    probe.assert_not_awaited()  # nothing was sent
+    assert any("was not probed" in f.title for f in findings)
+
+
+@pytest.mark.asyncio
+async def test_escape_hatch_skips_verification_but_still_probes(monkeypatch):
+    """With the hatch on, an unverified host is probed without a verify check."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.config import settings
+    from app.scanners.base import RawFinding
+    from app.scanners.web.active import ActiveScanResult, AuditedRequest
+    from app.workers import tasks
+
+    monkeypatch.setattr(settings, "live_scans_enabled", True)
+    monkeypatch.setattr(settings, "live_scans_skip_verification", True)
+    verify = AsyncMock()
+    monkeypatch.setattr("app.services.web.ownership.require_verified", verify)
+    monkeypatch.setattr(
+        "app.scanners.web.active.run_active_scan",
+        AsyncMock(return_value=ActiveScanResult(
+            findings=[RawFinding(scanner="web", severity="low", category="other", title="x")],
+            requests=[AuditedRequest("OPTIONS", "/", 200)],
+            notes=[],
+        )),
+    )
+
+    db = MagicMock()
+    repo = SimpleNamespace(deployed_url="https://example.com", workspace_id="w1")
+    job = SimpleNamespace(id="j1")
+    findings = await tasks._scan_active(db, repo, job)
+
+    verify.assert_not_awaited()  # the ownership check was skipped
+    assert any(f.title == "x" for f in findings)  # the probe's findings came back
+    assert db.add.called  # the audit row was written

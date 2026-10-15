@@ -89,6 +89,7 @@ actual service names if you renamed them).
 | `AI_DEFAULT_PROVIDER` | `openai`, `anthropic`, or `ollama` (free local model, see below) |
 | `STORAGE_BACKEND` | `local` for a first smoke test, or `s3` (step 6) |
 | `LIVE_SCANS_ENABLED` | `false` (default). Set `true` to allow Live (active DAST) scans — see note below |
+| `LIVE_SCANS_SKIP_VERIFICATION` | `false` (default). A testing escape hatch — leave it off unless you know you need it; see note below |
 
 > ### `LIVE_SCANS_ENABLED` is the kill switch for Live mode
 >
@@ -102,9 +103,23 @@ actual service names if you renamed them).
 > with `422` while off); the **worker** reads it to actually run the probe. If
 > only one has it, the mode either can't be started or starts and does nothing.
 
+> ### `LIVE_SCANS_SKIP_VERIFICATION` — a testing escape hatch, off by default
+>
+> Normally Vemirix scans a deployment (passive **or** live) only after the
+> workspace proves it owns the domain. Setting `LIVE_SCANS_SKIP_VERIFICATION=true`
+> skips that ownership check, so a deployment URL is scanned without verifying it
+> first. It exists for a single-tenant operator probing their **own** sites while
+> testing; on a multi-tenant deployment it would let one workspace point Vemirix
+> at a domain it does not own, so leave it `false` there.
+>
+> It does **not** loosen the SSRF guard: `safe_http` still refuses any non-public
+> host and any port but 80/443. Set it on the **worker** (which runs the scans).
+> Turn it back off once you are done testing.
+
 **`vemirix-worker` — Variables:** the same as above **except** set
 `WORKER_MODE=true`, and it does **not** need `APP_BASE_URL` / `FRONTEND_URL`.
-If you turn on `LIVE_SCANS_ENABLED`, set it here too (see the note above).
+If you turn on `LIVE_SCANS_ENABLED` (or `LIVE_SCANS_SKIP_VERIFICATION`), set it
+here too (see the notes above).
 > ### Set `ENCRYPTION_KEYS` before you deploy, not after
 >
 > Generate it with:
