@@ -197,6 +197,30 @@ async def test_live_accepted_when_the_kill_switch_is_on(
 
 
 @pytest.mark.asyncio
+async def test_live_scan_reads_back_after_a_fresh_load(
+    client: AsyncClient, auth_headers, test_workspace, db_session, monkeypatch
+):
+    # Regression: the `mode` column's Enum must list `live`, or SQLAlchemy
+    # raises LookupError coercing the stored value when the row is loaded
+    # fresh (a new request), 500ing GET /scans/{id}. The create response
+    # reads the in-memory object and never hits that path, so expire the
+    # session to force a real reload -- the way a separate request would.
+    monkeypatch.setattr(settings, "live_scans_enabled", True)
+    repo = await _repo(db_session, test_workspace)
+    with patch("app.workers.queue.enqueue_scan", new_callable=AsyncMock):
+        created = await client.post(
+            "/api/v1/scans", json={"repo_id": repo.id, "mode": "live"}, headers=auth_headers,
+        )
+    assert created.status_code == 202, created.text
+    scan_id = created.json()["id"]
+
+    db_session.expire_all()
+    resp = await client.get(f"/api/v1/scans/{scan_id}", headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["mode"] == "live"
+
+
+@pytest.mark.asyncio
 async def test_engine_without_ai_makes_no_model_call():
     from app.ai.engine import AIEngine
     from app.scanners.normalize import CanonicalFinding
