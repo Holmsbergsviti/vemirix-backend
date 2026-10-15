@@ -121,6 +121,11 @@ services:
       # Must match the api service: the worker runs the active probe. See DEPLOY.md.
       - key: LIVE_SCANS_ENABLED
         value: "false"
+      # Testing escape hatch: scan a deployment without verifying its ownership.
+      # Off by default; leave it off on any multi-tenant deployment. The SSRF
+      # guard still applies. See DEPLOY.md.
+      - key: LIVE_SCANS_SKIP_VERIFICATION
+        value: "false"
 
 # ── Databases ─────────────────────────────────────────────────────────────────
 databases:

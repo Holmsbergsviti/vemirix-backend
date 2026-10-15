@@ -119,6 +119,13 @@ class Settings(BaseSettings):
     # running site is opt-in per server. Setting it back to false halts every
     # live scan at once, whatever a workspace has configured.
     live_scans_enabled: bool = False
+    # Testing escape hatch: skip the domain-ownership check before scanning a
+    # deployment (passive or active). OFF by default and meant to stay off --
+    # it exists for a single-tenant operator probing their own sites without the
+    # verification dance. It does NOT loosen the SSRF guard: safe_http still
+    # refuses any non-public host and any port but 80/443. Turn it back off once
+    # you are done testing.
+    live_scans_skip_verification: bool = False
 
     # ── JWT ────────────────────────────────────────────────────────────────
     jwt_algorithm: str = "HS256"

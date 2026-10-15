@@ -138,22 +138,26 @@ async def _scan_deployment(db, repo: Repo) -> list:
 
     hostname = repo.deployed_url.replace("https://", "").replace("http://", "").split("/")[0]
 
-    try:
-        await require_verified(db, repo.workspace_id, hostname)
-    except DomainNotVerifiedError as exc:
-        logger.warning("Deployment scan skipped", hostname=hostname, reason=str(exc))
-        return [RawFinding(
-            scanner="web", severity="info", category="other",
-            title=f"The deployment at {hostname} was not checked",
-            description=(
-                f"This repository is configured as deployed at {hostname}, but Vemirix "
-                f"did not send it any traffic: {exc}\n\n"
-                "Ownership verification expires, and is required before every scan. "
-                "Nothing about the running site was examined."
-            ),
-            remediation=f"Re-verify {hostname} under the workspace's domains, then rescan.",
-            extra={"confidence": "high"},
-        )]
+    # Ownership is required before any traffic, unless the operator has turned
+    # on the testing escape hatch. safe_http still bounds where that traffic can
+    # go regardless (public host, ports 80/443).
+    if not settings.live_scans_skip_verification:
+        try:
+            await require_verified(db, repo.workspace_id, hostname)
+        except DomainNotVerifiedError as exc:
+            logger.warning("Deployment scan skipped", hostname=hostname, reason=str(exc))
+            return [RawFinding(
+                scanner="web", severity="info", category="other",
+                title=f"The deployment at {hostname} was not checked",
+                description=(
+                    f"This repository is configured as deployed at {hostname}, but Vemirix "
+                    f"did not send it any traffic: {exc}\n\n"
+                    "Ownership verification expires, and is required before every scan. "
+                    "Nothing about the running site was examined."
+                ),
+                remediation=f"Re-verify {hostname} under the workspace's domains, then rescan.",
+                extra={"confidence": "high"},
+            )]
 
     import httpx
 
@@ -221,16 +225,20 @@ async def _scan_active(db, repo: Repo, job: ScanJob) -> list:
 
     hostname = repo.deployed_url.replace("https://", "").replace("http://", "").split("/")[0]
 
-    try:
-        await require_verified(db, repo.workspace_id, hostname)
-    except DomainNotVerifiedError as exc:
-        logger.warning("Active scan skipped", hostname=hostname, reason=str(exc))
-        return _skipped(
-            f"The deployment at {hostname} was not probed",
-            f"A live scan sends real traffic, so it only runs against a domain "
-            f"whose ownership is verified: {exc}",
-            f"Re-verify {hostname} under the workspace's domains, then rescan.",
-        )
+    # Verified ownership is required before active traffic, unless the operator
+    # has turned on the testing escape hatch. safe_http still bounds the target
+    # (public host, ports 80/443) either way.
+    if not settings.live_scans_skip_verification:
+        try:
+            await require_verified(db, repo.workspace_id, hostname)
+        except DomainNotVerifiedError as exc:
+            logger.warning("Active scan skipped", hostname=hostname, reason=str(exc))
+            return _skipped(
+                f"The deployment at {hostname} was not probed",
+                f"A live scan sends real traffic, so it only runs against a domain "
+                f"whose ownership is verified: {exc}",
+                f"Re-verify {hostname} under the workspace's domains, then rescan.",
+            )
 
     import httpx
 
