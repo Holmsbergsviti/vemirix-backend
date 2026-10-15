@@ -49,7 +49,7 @@ class ScanJob(Base, TimestampMixin):
         index=True,
     )
     mode: Mapped[str] = mapped_column(
-        Enum("quick", "standard", "deep", "pr", name="scan_mode"),
+        Enum("quick", "standard", "deep", "pr", "live", name="scan_mode"),
         default="standard",
         nullable=False,
     )
