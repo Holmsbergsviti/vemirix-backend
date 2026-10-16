@@ -22,6 +22,18 @@ sort real risks from noise. Vemirix focuses on the opposite:
 - **Clear remediation** — an ordered fix plan with verification steps.
 - **Developer-friendly reporting** — a branded PDF report, or JSON via the API.
 
+**See it:** a [sample PDF report](docs/assets/vemirix-sample-report.pdf) and a
+[full UI preview](docs/assets/vemirix-ui-preview.png) of the dashboard.
+
+---
+
+## Measured quality
+
+Scanner changes are gated by a labelled benchmark ([`evals/`](evals/README.md)): 19 cases with
+102 known issues across secrets, git history and multi-language SAST, including cross-file
+taint cases. Current baseline: **100% precision, 93.1% recall (F1 96.5%)**, zero duplicate
+reports. `make eval-check` fails CI on any regression.
+
 ---
 
 ## Features
