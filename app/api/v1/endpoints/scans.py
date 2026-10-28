@@ -6,18 +6,22 @@ Purpose:
 """
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter
 from pydantic import BaseModel, field_validator
 
 from app.api.deps import CurrentUser, DBDep
 from app.core.config import settings
 from app.core.errors import NotFoundError
+from app.core.logging import get_logger
 from app.core.modes import DEFAULT_MODE, MODES, unavailable_reason
 from app.core.plans import get_budget
 from app.models.scan_job import ScanStatus
 from app.services.scan_service import cancel_scan, create_scan_job, get_scan_job, list_findings
 
 router = APIRouter(prefix="/scans", tags=["scans"])
+logger = get_logger(__name__)
 
 
 class CreateScanRequest(BaseModel):
@@ -47,6 +51,28 @@ class ScanModeOut(BaseModel):
     reason: str | None
 
 
+class ExecutiveSummaryOut(BaseModel):
+    overview: str
+    top_risks: list[str] = []
+    immediate_actions: list[str] = []
+    positive_notes: list[str] = []
+
+
+class FixStepOut(BaseModel):
+    order: int
+    title: str
+    finding_titles: list[str] = []
+    action: str
+    verification: str
+    # "immediate", "short_term" or "long_term"
+    priority: str
+
+
+class FixPlanOut(BaseModel):
+    summary: str
+    steps: list[FixStepOut] = []
+
+
 class ScanJobOut(BaseModel):
     id: str
     repo_id: str
@@ -69,6 +95,10 @@ class ScanJobOut(BaseModel):
     finished_at: str | None
     error_message: str | None
     created_at: str
+    # Written by the AI stage; null for scans without one (quick mode, no
+    # provider configured) and for scans still running.
+    executive_summary: ExecutiveSummaryOut | None = None
+    fix_plan: FixPlanOut | None = None
 
 
 class FindingOut(BaseModel):
@@ -101,6 +131,18 @@ class FindingOut(BaseModel):
     suppressed_reason: str | None = None
 
 
+def _stored(model: type[BaseModel], raw: str | None, job_id: str) -> BaseModel | None:
+    """A model from a stored JSON column, or None if it is empty or no longer parses."""
+    if not raw:
+        return None
+    try:
+        return model.model_validate(json.loads(raw))
+    except (ValueError, TypeError) as e:
+        # An old or hand-edited row must not take the whole scan view down.
+        logger.warning("Unreadable stored AI output", job_id=job_id, model=model.__name__, error=str(e))
+        return None
+
+
 def _job_out(j) -> ScanJobOut:
     return ScanJobOut(
         id=j.id, repo_id=j.repo_id, status=j.status, mode=j.mode,
@@ -113,6 +155,8 @@ def _job_out(j) -> ScanJobOut:
         finished_at=j.finished_at.isoformat() if j.finished_at else None,
         error_message=j.error_message,
         created_at=j.created_at.isoformat(),
+        executive_summary=_stored(ExecutiveSummaryOut, j.executive_summary, j.id),
+        fix_plan=_stored(FixPlanOut, j.fix_plan, j.id),
     )
 
 

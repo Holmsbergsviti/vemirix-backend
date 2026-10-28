@@ -7,7 +7,11 @@ Purpose:
 """
 from __future__ import annotations
 
+import asyncio
+import base64
+import os
 import shutil
+import subprocess
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,7 +62,9 @@ def _run_scanners(scanner_classes: list, clone_dir: Path, ignore) -> list:
     return raw
 
 
-async def _base_fingerprints(clone_url: str, base_ref: str, scanner_classes: list) -> set[str]:
+async def _base_fingerprints(
+    clone_url: str, base_ref: str, scanner_classes: list, token: str | None = None
+) -> set[str]:
     """
     Fingerprints of the findings already present on `base_ref`.
 
@@ -71,7 +77,7 @@ async def _base_fingerprints(clone_url: str, base_ref: str, scanner_classes: lis
     base_dir = Path(tempfile.mkdtemp(prefix="vemirix-base-", dir=settings.clone_base_dir))
     try:
         try:
-            await _clone_repo(clone_url, base_dir, depth=1, branch=base_ref)
+            await _clone_repo(clone_url, base_dir, depth=1, branch=base_ref, token=token)
         except Exception as e:
             logger.warning(
                 "PR base clone failed; reporting all branch findings as new",
@@ -85,8 +91,45 @@ async def _base_fingerprints(clone_url: str, base_ref: str, scanner_classes: lis
         shutil.rmtree(base_dir, ignore_errors=True)
 
 
+# A clone that has not finished in this long is not going to. Without a bound a
+# stalled transfer holds a worker slot until the job timeout kills the whole scan.
+CLONE_TIMEOUT_SECONDS = 300
+
+
+def _git_env(token: str | None) -> dict[str, str]:
+    """
+    The environment for a git subprocess: never prompts, and authenticates to
+    GitHub with `token` through an HTTP header.
+
+    The header is set with GIT_CONFIG_* variables (git 2.31+) so the token is in
+    neither the argv nor the cloned repository's .git/config, and is scoped to
+    https://github.com/ so a redirect elsewhere does not carry it.
+    """
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env.update({
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
+        })
+    return env
+
+
+def _redact(text: str, token: str | None) -> str:
+    """Remove the token, raw or base64-encoded, from text that may be stored or shown."""
+    if not token:
+        return text
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return text.replace(token, "***").replace(basic, "***")
+
+
 async def _clone_repo(
-    clone_url: str, target_dir: Path, depth: int = 1, branch: str | None = None
+    clone_url: str,
+    target_dir: Path,
+    depth: int = 1,
+    branch: str | None = None,
+    token: str | None = None,
 ) -> str:
     """
     Clone the repo (at `branch`, or its default branch) and return the HEAD commit hash.
@@ -95,20 +138,25 @@ async def _clone_repo(
     scan reads exactly that window, so the plan's history budget is also what
     bounds clone bandwidth and disk.
     """
-    import asyncio
-    import subprocess
-
     # The branch name was validated when the job was created; `--` still keeps
     # the URL and directory from ever being read as options.
     branch_args = [f"--branch={branch}"] if branch else []
     proc = await asyncio.create_subprocess_exec(
         "git", "clone", f"--depth={max(depth, 1)}", "--single-branch", "--no-tags",
         *branch_args, "--", clone_url, str(target_dir),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_git_env(token),
     )
-    _, stderr = await proc.communicate()
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=CLONE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(
+            f"git clone did not finish within {CLONE_TIMEOUT_SECONDS} seconds."
+        ) from None
     if proc.returncode != 0:
-        raise RuntimeError(f"git clone failed: {stderr.decode()[:500]}")
+        message = _redact(stderr.decode(errors="replace"), token)
+        raise RuntimeError(f"git clone failed: {message[:500]}")
 
     # Get commit hash
     proc2 = await asyncio.create_subprocess_exec(
@@ -273,6 +321,33 @@ async def _scan_active(db, repo: Repo, job: ScanJob) -> list:
     return result.findings
 
 
+async def _mark_failed(db, job: ScanJob, message: str) -> None:
+    """Record a failure, unless the scan was cancelled: that is the outcome to keep."""
+    try:
+        await db.rollback()
+        await db.refresh(job, ["status"])
+        if job.status == ScanStatus.CANCELLED:
+            return
+        job.status = ScanStatus.FAILED
+        job.finished_at = datetime.now(UTC)
+        job.error_message = message[:1000]
+        await db.commit()
+    except Exception as e:  # noqa: BLE001 -- the stale-scan reaper is the backstop
+        logger.error("Could not record scan failure", job_id=job.id, error=str(e))
+
+
+async def _was_cancelled(db, job: ScanJob) -> bool:
+    """
+    True if someone cancelled the scan since it started.
+
+    Cancelling only flips the row's status; nothing interrupts the worker. So
+    the pipeline asks at each stage boundary, and stops rather than finishing
+    the work and overwriting "cancelled" with a result nobody wants.
+    """
+    await db.refresh(job, ["status"])
+    return job.status == ScanStatus.CANCELLED
+
+
 async def run_scan(ctx: dict, scan_job_id: str) -> None:
     """Main scan pipeline. Executed by the ARQ worker."""
     async with AsyncSessionLocal() as db:
@@ -294,6 +369,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
         await db.commit()
 
         clone_dir: Path | None = None
+        access_token: str | None = None
         try:
             # Any member's GitHub token, renewed first if it has expired.
             from app.services.github_tokens import workspace_token
@@ -306,8 +382,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                 )
 
             from app.services.github_service import GitHubService
-            gh = GitHubService()
-            clone_url = await gh.get_clone_url(access_token, repo.owner, repo.name)
+            clone_url = GitHubService.clone_url(repo.owner, repo.name)
 
             # Workspace.plan does not exist yet; see create_scan_job.
             budget = get_budget(settings.default_plan)
@@ -318,11 +393,14 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # Clone to sandbox
             clone_dir = Path(tempfile.mkdtemp(prefix="vemirix-", dir=settings.clone_base_dir))
             commit_hash = await _clone_repo(
-                clone_url, clone_dir, depth=history_depth, branch=job.branch
+                clone_url, clone_dir, depth=history_depth, branch=job.branch, token=access_token,
             )
             job.commit_hash = commit_hash
             await db.commit()
             logger.info("Repo cloned", job_id=scan_job_id, commit=commit_hash)
+            if await _was_cancelled(db, job):
+                logger.info("Scan cancelled", job_id=scan_job_id, stage="clone")
+                return
 
             # Run all scanners. The repository's .vemirixignore (plus the
             # built-in defaults) is read once and handed to each scanner, so
@@ -369,13 +447,20 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # base. The base branch is scanned the same way and its findings are
             # subtracted by fingerprint.
             if mode.diff_only and job.base_ref:
-                base_fps = await _base_fingerprints(clone_url, job.base_ref, scanners)
+                base_fps = await _base_fingerprints(
+                    clone_url, job.base_ref, scanners, token=access_token,
+                )
                 before = len(canonical)
                 canonical = [cf for cf in canonical if cf.fingerprint not in base_fps]
                 logger.info(
                     "PR diff applied", base_ref=job.base_ref,
                     kept=len(canonical), dropped=before - len(canonical),
                 )
+
+            # The AI stage is the slow, paid one: do not start it for nobody.
+            if await _was_cancelled(db, job):
+                logger.info("Scan cancelled", job_id=scan_job_id, stage="scanners")
+                return
 
             # AI reasoning
             engine = AIEngine()
@@ -384,6 +469,10 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                 canonical, repo_name=repo.full_name, repo_path=clone_dir, ignore=ignore,
                 use_ai=mode.ai,
             )
+
+            if await _was_cancelled(db, job):
+                logger.info("Scan cancelled", job_id=scan_job_id, stage="ai")
+                return
 
             # Store findings in DB: all of them, including ones triage
             # dismissed, which stay visible with the agent's reason.
@@ -465,17 +554,27 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                     # render the report on demand without this copy.
                     logger.error("PDF upload failed", job_id=scan_job_id, error=str(e))
 
+            if await _was_cancelled(db, job):
+                return
             job.status = ScanStatus.SUCCEEDED
             job.finished_at = datetime.now(UTC)
             await db.commit()
             logger.info("Scan completed", job_id=scan_job_id, risk_score=job.risk_score)
 
+        except asyncio.CancelledError:
+            # ARQ cancels the task when the job timeout passes. CancelledError
+            # is not an Exception, so before this branch a timed-out scan was
+            # left "running" forever -- and a running scan blocks every new
+            # scan of its repository.
+            logger.error("Scan timed out", job_id=scan_job_id)
+            await asyncio.shield(_mark_failed(
+                db, job, "The scan ran past the time limit and was stopped."
+            ))
+            raise
         except Exception as e:
-            logger.error("Scan failed", job_id=scan_job_id, error=str(e))
-            job.status = ScanStatus.FAILED
-            job.finished_at = datetime.now(UTC)
-            job.error_message = str(e)[:1000]
-            await db.commit()
+            message = _redact(str(e), access_token)
+            logger.error("Scan failed", job_id=scan_job_id, error=message)
+            await _mark_failed(db, job, message)
         finally:
             if clone_dir and clone_dir.exists():
                 shutil.rmtree(clone_dir, ignore_errors=True)
