@@ -42,6 +42,7 @@ def new_uuid() -> str:
 # Keep this at the bottom to avoid circular imports.
 from app.models import (  # noqa: F401, E402
     ai_usage,
+    api_key,
     finding,
     finding_suppression,
     repo,

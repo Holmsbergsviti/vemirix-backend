@@ -258,6 +258,7 @@ async def create_scan_job(
     mode: str = DEFAULT_MODE,
     branch: str | None = None,
     base_ref: str | None = None,
+    api_key_id: str | None = None,
 ) -> ScanJob:
     repo = await _assert_repo_access(db, repo_id, user_id)
     spec = MODES.get(mode)
@@ -306,6 +307,7 @@ async def create_scan_job(
         mode=mode,
         branch=branch,
         base_ref=base_ref,
+        api_key_id=api_key_id,
     )
     db.add(job)
     # Commit before enqueueing. The worker reads the job in its own session and

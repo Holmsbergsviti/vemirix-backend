@@ -41,6 +41,11 @@ class ScanJob(Base, TimestampMixin):
     triggered_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # The API key that started this scan; NULL when a person started it in
+    # the app. `triggered_by` is still the key's owner either way.
+    api_key_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True
+    )
 
     status: Mapped[str] = mapped_column(
         Enum("queued", "running", "succeeded", "failed", "cancelled", name="scan_status"),

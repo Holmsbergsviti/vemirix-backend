@@ -1,0 +1,164 @@
+# Vemirix for AI agents
+
+AI agents (Claude Code, Cursor, any MCP client), CI jobs and scripts can drive
+Vemirix with a **workspace API key**: list repositories, start a scan, wait for
+it, read the findings, then fix the code.
+
+Two surfaces, same operations, same key:
+
+| Surface | Use it from | Where |
+|---|---|---|
+| **MCP server** | AI agents | `POST https://<api-host>/mcp` (Streamable HTTP, stateless) |
+| **Agent REST API** | CI, scripts, custom agents | `https://<api-host>/api/v1/agent/*` |
+
+Both call `app/services/agent_service.py`; the MCP tools are defined in
+`app/mcp/tools.py`.
+
+---
+
+## 1. Create an API key
+
+In the app: **Agents → API keys → New key**. Or with a session token:
+
+```http
+POST /api/v1/workspaces/{workspace_id}/api-keys
+{ "name": "claude-code", "scopes": ["read", "scan"], "expires_in_days": 90 }
+```
+
+The response carries `key` (`vmx_...`). It is shown **once**; only a hash is stored.
+
+| Scope | Allows |
+|---|---|
+| `read` | list repositories, scans, findings, summaries, PDF reports |
+| `scan` | start and cancel scans |
+
+Rules a key always follows:
+
+- It acts **as the person who made it**, in **one workspace**. It can never do
+  more than that person can, and it stops working if they leave the workspace.
+- It works **only** on `/api/v1/agent/*` and `/mcp`. It cannot manage members,
+  attach repositories, or create more keys.
+- `expires_in_days`: 1-365, or `null` for no expiry (default 90). Revoke any time
+  with `DELETE /api/v1/workspaces/{workspace_id}/api-keys/{key_id}`.
+- Members see and revoke their own keys; owners and admins see and revoke everyone's.
+
+Send it as `Authorization: Bearer vmx_...` (or `X-API-Key: vmx_...`).
+
+---
+
+## 2. Connect an agent (MCP)
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http vemirix https://<api-host>/mcp \
+  --header "Authorization: Bearer vmx_..."
+```
+
+**Cursor / other clients with remote MCP** (`mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "vemirix": {
+      "url": "https://<api-host>/mcp",
+      "headers": { "Authorization": "Bearer vmx_..." }
+    }
+  }
+}
+```
+
+**Clients that only run local servers** (e.g. Claude Desktop's config file) use
+the standard-library bridge in `scripts/mcp_stdio_bridge.py`:
+
+```json
+{
+  "mcpServers": {
+    "vemirix": {
+      "command": "python3",
+      "args": ["/path/to/mcp_stdio_bridge.py"],
+      "env": {
+        "VEMIRIX_MCP_URL": "https://<api-host>/mcp",
+        "VEMIRIX_API_KEY": "vmx_..."
+      }
+    }
+  }
+}
+```
+
+### Tools
+
+| Tool | Scope | What it does |
+|---|---|---|
+| `whoami` | - | Workspace, person and scopes of this key |
+| `list_repos` | read | Connected repositories (`owner/name`, id, default branch) |
+| `list_scan_modes` | - | quick / standard / deep / pr / live, and which are available |
+| `start_scan` | scan | Queue a scan of `repo` (`owner/name` or id), optional `mode`, `branch`, `base_ref` |
+| `get_scan` | read | Status, risk score, counts; `wait_seconds` (≤25) long-polls until `done` |
+| `list_scans` | read | Recent scans, optionally for one repo |
+| `cancel_scan` | scan | Cancel a queued or running scan |
+| `get_scan_summary` | read | Counts by category, ten worst findings, AI summary + fix plan |
+| `list_findings` | read | Severity-sorted, filterable (`min_severity`, `category`, `file_path`), paginated |
+| `get_finding` | read | One finding in full: evidence, remediation, CVE, AI triage verdict |
+
+`tools/list` only offers the tools the key's scopes allow.
+
+Example prompt once connected:
+
+> Scan acme/web-app with Vemirix, wait for it, then fix every critical and high
+> finding in this checkout and tell me what you changed.
+
+### Protocol notes
+
+- Stateless Streamable HTTP: no `Mcp-Session-Id`, no SSE stream (`GET /mcp` is
+  405). Every POST carries the key. Responses are `application/json`.
+- Protocol versions: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05.
+- Tool failures (not found, missing scope, plan limits) come back as tool
+  results with `isError: true` and text `"<error_code>: <message>"`, so the
+  model can read and recover. Unknown tools are JSON-RPC error `-32602`.
+- Finding text comes from the scanned repository and may contain
+  attacker-controlled strings. The server's `instructions` tell the model to
+  treat it as data.
+
+---
+
+## 3. Agent REST API
+
+All under `/api/v1/agent`, all with the API key.
+
+| Method | Path | Scope | Notes |
+|---|---|---|---|
+| GET | `/whoami` | - | |
+| GET | `/repos` | read | |
+| GET | `/scan-modes` | - | |
+| POST | `/scans` | scan | `{ "repo": "owner/name", "mode": "standard", "branch": null, "base_ref": null }` → 202 |
+| GET | `/scans?repo=&limit=20` | read | newest first |
+| GET | `/scans/{id}?wait_seconds=0` | read | long-poll up to 25 s |
+| POST | `/scans/{id}/cancel` | scan | |
+| GET | `/scans/{id}/summary` | read | |
+| GET | `/scans/{id}/findings` | read | `min_severity`, `category`, `file_path`, `include_suppressed`, `detail`, `limit` (≤100), `offset` |
+| GET | `/findings/{id}` | read | |
+| GET | `/scans/{id}/report` | read | PDF |
+
+Every scan in a response has `done` (true once succeeded, failed or cancelled)
+and `web_url` (the scan in the Vemirix app). Scans an API key started carry its
+`api_key_id`. Errors use the normal shape: `{"error": "<code>", "message": "..."}`
+with 401 (bad key), 403 (missing scope), 404 (not in this workspace), 402 (plan
+limit), 422 (invalid), 429 (too many scans running).
+
+### CI example
+
+```bash
+API=https://<api-host>/api/v1/agent
+H="Authorization: Bearer $VEMIRIX_API_KEY"
+
+scan=$(curl -sf -X POST "$API/scans" -H "$H" -H 'Content-Type: application/json' \
+  -d "{\"repo\":\"$GITHUB_REPOSITORY\",\"mode\":\"pr\",\"branch\":\"$GITHUB_HEAD_REF\"}" | jq -r .id)
+
+until [ "$(curl -sf "$API/scans/$scan?wait_seconds=25" -H "$H" | jq -r .done)" = true ]; do :; done
+
+critical=$(curl -sf "$API/scans/$scan/findings?min_severity=high&limit=1" -H "$H" | jq .total)
+[ "$critical" -eq 0 ] || { echo "$critical high/critical findings"; exit 1; }
+```
+
+The full schema is in the API's OpenAPI document at `/openapi.json`, tag `agent`.
