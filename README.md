@@ -152,10 +152,22 @@ All endpoints are under `/api/v1`. Authenticate, link a repo, start a scan, read
 2. `GET  /workspaces` → your personal workspace `id`.
 3. `GET  /github/repos` → pick a repo.
 4. `POST /workspaces/{workspace_id}/repos` → attach it; returns a repo `id`.
-5. `POST /scans` → `{ "repo_id": "...", "mode": "safe" }` → returns a scan `id`.
+5. `POST /scans` → `{ "repo_id": "...", "mode": "standard" }` → returns a scan `id` (modes: `GET /scans/modes`).
 6. `GET  /scans/{scan_id}` → poll until `status: "succeeded"` (`queued` → `running` → `succeeded` | `failed` | `cancelled`).
 7. `GET  /scans/{scan_id}/findings` → results.
-8. `GET  /scans/{scan_id}/report` → PDF (requires object storage configured).
+8. `GET  /scans/{scan_id}/report` → PDF.
+
+### AI agents and automation
+
+AI agents (Claude Code, Cursor, any MCP client) and CI jobs use a workspace
+**API key** instead of a session: an MCP server at `/mcp` and a small REST API
+under `/api/v1/agent`. One line for Claude Code:
+
+```bash
+claude mcp add --transport http vemirix https://<api-host>/mcp --header "Authorization: Bearer vmx_..."
+```
+
+Keys, scopes, tools and a CI example: [`docs/agents.md`](docs/agents.md).
 
 ---
 

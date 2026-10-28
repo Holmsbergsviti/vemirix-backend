@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.crypto import is_configured
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.mcp.server import router as mcp_router
 
 configure_logging(debug=settings.debug)
 logger = get_logger(__name__)
@@ -85,6 +86,8 @@ def create_app() -> FastAPI:
 
     # Routers
     app.include_router(v1_router)
+    # MCP server for AI agents (API-key auth). See app/mcp/server.py.
+    app.include_router(mcp_router)
 
     @app.get("/health", tags=["health"])
     async def health_check():
