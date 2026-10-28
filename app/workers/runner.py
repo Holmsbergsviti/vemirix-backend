@@ -7,17 +7,31 @@ Purpose:
 """
 from __future__ import annotations
 
+from arq import cron
 from arq.connections import RedisSettings
 
+from app.db.session import AsyncSessionLocal
+from app.services.scan_service import SCAN_JOB_TIMEOUT_SECONDS, fail_stale_jobs
 from app.workers.queue import get_redis_settings
 from app.workers.tasks import run_scan
 
 
+async def reap_stale_scans(ctx: dict) -> int:
+    """Fail scans whose worker died, so they stop blocking their repository."""
+    async with AsyncSessionLocal() as db:
+        count = await fail_stale_jobs(db)
+        await db.commit()
+    return count
+
+
 class WorkerSettings:
     functions = [run_scan]
+    cron_jobs = [cron(reap_stale_scans, minute=set(range(0, 60, 10)), run_at_startup=True)]
     redis_settings: RedisSettings = get_redis_settings()
     max_jobs = 5
-    job_timeout = 600        # 10 minutes max per scan
+    # Was 600: shorter than one SAST stage on the enterprise plan (1,800 s),
+    # before cloning or AI triage, so big scans were always killed.
+    job_timeout = SCAN_JOB_TIMEOUT_SECONDS
     keep_result = 3600       # keep results for 1 hour
     retry_jobs = True
     max_tries = 2

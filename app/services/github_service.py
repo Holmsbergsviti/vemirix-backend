@@ -166,9 +166,19 @@ class GitHubService:
         _raise_for_status(resp)
         return True
 
-    async def get_clone_url(self, access_token: str, owner: str, repo: str) -> str:
-        """Returns an authenticated HTTPS clone URL."""
-        return f"https://x-access-token:{access_token}@github.com/{owner}/{repo}.git"
+    @staticmethod
+    def clone_url(owner: str, repo: str) -> str:
+        """
+        The repository's HTTPS clone URL, with no credentials in it.
+
+        The token used to be embedded here. That put it in the `git clone`
+        argv (readable by anything that can list processes), in the cloned
+        checkout's .git/config (which the triage agent reads from), and in
+        git's error output, which is stored on a failed scan and shown to
+        every member of the workspace. The worker passes it to git as an HTTP
+        header through the environment instead; see `tasks._git_env`.
+        """
+        return f"https://github.com/{owner}/{repo}.git"
 
     async def __aenter__(self) -> GitHubService:
         return self

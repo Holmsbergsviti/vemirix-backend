@@ -29,5 +29,6 @@ async def enqueue_scan(job_id: str) -> None:
 
 
     redis = await create_pool(get_redis_settings())
-    await redis.enqueue_job("run_scan", job_id)
+    # The scan id as the ARQ job id: enqueueing the same scan twice is a no-op.
+    await redis.enqueue_job("run_scan", job_id, _job_id=job_id)
     await redis.aclose()

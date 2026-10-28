@@ -10,9 +10,9 @@ Purpose:
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -36,6 +36,15 @@ from app.services.github_service import GitHubService
 from app.services.github_tokens import workspace_token
 
 logger = get_logger(__name__)
+
+# The worker kills a scan that runs longer than this (ARQ `job_timeout`).
+SCAN_JOB_TIMEOUT_SECONDS = 3600
+# A scan still "running" this long after it started has no worker behind it:
+# the worker was restarted or died mid-scan. Past the job timeout, with margin.
+STALE_RUNNING_AFTER = timedelta(seconds=SCAN_JOB_TIMEOUT_SECONDS) + timedelta(minutes=10)
+# A scan still "queued" this long after it was created was lost from the queue
+# (Redis flushed, enqueue lost). A healthy queue starts one in minutes.
+STALE_QUEUED_AFTER = timedelta(hours=6)
 
 
 async def _assert_repo_access(db: AsyncSession, repo_id: str, user_id: str) -> Repo:
@@ -172,6 +181,39 @@ async def _enforce_repo_size(db: AsyncSession, repo: Repo, budget: ScanBudget) -
         )
 
 
+async def fail_stale_jobs(db: AsyncSession, workspace_id: str | None = None) -> int:
+    """
+    Mark scans that can no longer finish as failed, and return how many.
+
+    A scan whose worker died stays "running" (or "queued", if it was lost from
+    the queue) forever, and the concurrency limits below count it, so one lost
+    scan blocks its repository for good. This runs before every admission check
+    and periodically from the worker (see app/workers/runner.py).
+    """
+    now = datetime.now(UTC)
+    stale = or_(
+        (ScanJob.status == ScanStatus.RUNNING) & (ScanJob.started_at < now - STALE_RUNNING_AFTER),
+        (ScanJob.status == ScanStatus.QUEUED) & (ScanJob.created_at < now - STALE_QUEUED_AFTER),
+    )
+    stmt = (
+        update(ScanJob)
+        .where(stale)
+        .values(
+            status=ScanStatus.FAILED,
+            finished_at=now,
+            error_message="The scan stopped without finishing. Run it again.",
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if workspace_id is not None:
+        in_workspace = select(Repo.id).where(Repo.workspace_id == workspace_id)
+        stmt = stmt.where(ScanJob.repo_id.in_(in_workspace))
+    result = await db.execute(stmt)
+    if result.rowcount:
+        logger.warning("Stale scans marked failed", count=result.rowcount, workspace_id=workspace_id)
+    return result.rowcount or 0
+
+
 async def _enforce_concurrency(db: AsyncSession, repo: Repo) -> None:
     """
     One scan at a time per repository, and a cap per workspace.
@@ -180,6 +222,7 @@ async def _enforce_concurrency(db: AsyncSession, repo: Repo) -> None:
     are cheap individually and expensive in aggregate, and a full queue delays
     paying customers.
     """
+    await fail_stale_jobs(db, repo.workspace_id)
     active_here = await db.scalar(
         select(ScanJob).where(
             ScanJob.repo_id == repo.id,
@@ -265,15 +308,24 @@ async def create_scan_job(
         base_ref=base_ref,
     )
     db.add(job)
-    await db.flush()
+    # Commit before enqueueing. The worker reads the job in its own session and
+    # can pick it up within milliseconds; committed only at the end of the
+    # request, the row might not exist yet when it looks, and the scan would
+    # be dropped as "not found" and sit "queued" forever.
+    await db.commit()
 
-    # Enqueue the worker task
     try:
         from app.workers.queue import enqueue_scan
         await enqueue_scan(job.id)
     except Exception as e:
+        # Nothing will ever pick this job up, and a queued job blocks new scans
+        # of the repository. Say so now rather than leave it queued.
         logger.error("Failed to enqueue scan", job_id=job.id, error=str(e))
-        # Still return the job — operator can retry via queue
+        job.status = ScanStatus.FAILED
+        job.finished_at = datetime.now(UTC)
+        job.error_message = "The scan could not be queued. Try again in a minute."
+        await db.commit()
+        return job
 
     logger.info(
         "Scan job created", job_id=job.id, repo_id=repo_id, branch=branch, mode=mode,
