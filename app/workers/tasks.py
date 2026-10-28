@@ -457,6 +457,13 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                     kept=len(canonical), dropped=before - len(canonical),
                 )
 
+            # Findings someone dismissed for this repository stay dismissed:
+            # out of the score, and not sent to the triage agent.
+            from app.services.suppression_service import apply_to_findings
+            dismissed = await apply_to_findings(db, repo, canonical)
+            if dismissed:
+                logger.info("Dismissals applied", job_id=scan_job_id, count=dismissed)
+
             # The AI stage is the slow, paid one: do not start it for nobody.
             if await _was_cancelled(db, job):
                 logger.info("Scan cancelled", job_id=scan_job_id, stage="scanners")

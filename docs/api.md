@@ -520,6 +520,31 @@ Categories: `secrets` | `dependencies` | `sast` | `configuration` | `auth` | `ot
 > `FindingOut` does not currently return them. They surface when the finding
 > lifecycle work lands (`ROADMAP.md`, v1.x).
 
+### `POST /scans/{scan_id}/findings/{finding_id}/dismiss`
+Dismiss a finding as `false_positive` (the scanner is wrong) or
+`accepted_risk` (it is right and the team accepts it).
+
+```json
+{ "kind": "false_positive", "reason": "test fixture, not a real key" }
+```
+
+The finding is suppressed, the scan is rescored without it, and a dismissal is
+stored for the repository: later scans dismiss findings with the same
+category, title and file (line may differ) before scoring and AI triage.
+
+**Response `200`:** `{ "finding": <finding>, "scan": <scan job, rescored> }`.
+
+### `DELETE /scans/{scan_id}/findings/{finding_id}/dismiss`
+Count the finding again (also one the AI triage agent dismissed) and remove
+the repository dismissal. Same response shape.
+
+### `GET /workspaces/{workspace_id}/repos/{repo_id}/dismissals`
+The repository's dismissals, newest first:
+`[{id, category, title, file_path, kind, reason, created_by, created_at}]`.
+
+### `DELETE /workspaces/{workspace_id}/repos/{repo_id}/dismissals/{id}`
+Stop applying a dismissal to future scans. Past scans are unchanged. `204`.
+
 ### `GET /scans/{scan_id}/report`
 Download the PDF security report.
 
