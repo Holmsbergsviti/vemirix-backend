@@ -34,12 +34,18 @@ class RepoOut(BaseModel):
 
 
 class AttachRepoRequest(BaseModel):
+    """
+    Only `github_repo_id` is used. The rest is read from GitHub with the
+    caller's own token (see repo_service.attach_repo); the other fields are
+    accepted so existing clients keep working, and ignored.
+    """
+
     github_repo_id: int
-    owner: str
-    name: str
-    full_name: str
-    private: bool = False
-    default_branch: str = "main"
+    owner: str | None = None
+    name: str | None = None
+    full_name: str | None = None
+    private: bool | None = None
+    default_branch: str | None = None
     description: str | None = None
     clone_url: str | None = None
 
