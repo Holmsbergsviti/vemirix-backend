@@ -114,21 +114,23 @@ for signature and expiry; a missing, forged or stale state returns `401`.
 > the callback with it, binding the victim's Vemirix session to the attacker's
 > GitHub identity — and with it, to the attacker's repositories.
 >
-> Known limit: the state is signed and time-boxed but not single-use, so it can
-> be replayed inside its TTL. Making it one-shot needs a store; Redis is already
-> a dependency.
+> Each state works once: a second callback with the same state returns `401`
+> ("already used"). The browser app must also compare the state with the one it
+> stored when the sign-in began, since a signed state alone does not prove the
+> sign-in started in this browser.
 
 **Response `200`:** `AuthResponse`, with `is_new: true` on first sign-in.
 
 ---
 
 ### `POST /auth/logout`
-**Response `204`.**
+Signs out **this session**: the access token sent and its refresh token
+(including tokens refreshed from it) are refused from now on, with `401`.
+Other devices stay signed in. **Response `204`.**
 
-> **Known limitation.** JWTs are stateless here and this endpoint does **not**
-> invalidate the refresh token — the client discarding its tokens is what ends
-> the session. A server-side revocation list is a tracked v1.x item
-> (`ROADMAP.md`, Security hardening).
+### `POST /auth/logout-all`
+Signs out **every session** of the account, this one included: every token
+issued before now is refused. **Response `204`.**
 
 ---
 

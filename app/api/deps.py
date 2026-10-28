@@ -7,7 +7,7 @@ Purpose:
 """
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -15,28 +15,38 @@ from jose import JWTError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ForbiddenError, UnauthorizedError
-from app.core.security import decode_access_token
+from app.core.security import decode_claims
 from app.db.session import get_db
 from app.models.user import User
 from app.models.workspace import WorkspaceMember
 from app.services.auth_service import get_active_user
+from app.services.session_service import ensure_session_valid
 
 _bearer = HTTPBearer(auto_error=False)
 
 DBDep = Annotated[AsyncSession, Depends(get_db)]
 
 
-async def get_current_user(
+async def get_current_session(
     db: DBDep,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-) -> User:
+) -> tuple[User, dict[str, Any]]:
+    """The signed-in user and their access token's claims (`sid` names the session)."""
     if not credentials:
         raise UnauthorizedError("Authentication required.")
     try:
-        user_id = decode_access_token(credentials.credentials)
+        claims = decode_claims(credentials.credentials, "access")
     except JWTError:
         raise UnauthorizedError("Invalid or expired token.")
-    return await get_active_user(db, user_id)
+    user = await get_active_user(db, claims["sub"])
+    await ensure_session_valid(db, user, claims)
+    return user, claims
+
+
+async def get_current_user(
+    session: tuple[User, dict[str, Any]] = Depends(get_current_session),
+) -> User:
+    return session[0]
 
 
 async def get_optional_user(
@@ -46,12 +56,12 @@ async def get_optional_user(
     if not credentials:
         return None
     try:
-        user_id = decode_access_token(credentials.credentials)
-        return await get_active_user(db, user_id)
-    except (JWTError, UnauthorizedError):
+        return (await get_current_session(db, credentials))[0]
+    except UnauthorizedError:
         return None
 
 
+CurrentSession = Annotated[tuple[User, dict[str, Any]], Depends(get_current_session)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 

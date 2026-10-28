@@ -11,15 +11,16 @@ from fastapi import APIRouter, Response
 from jose import JWTError
 from pydantic import BaseModel, EmailStr, Field
 
-from app.api.deps import CurrentUser, DBDep
+from app.api.deps import CurrentSession, CurrentUser, DBDep
 from app.core.errors import UnauthorizedError
 from app.core.security import (
     TokenPair,
     create_oauth_state,
-    decode_refresh_token,
+    decode_claims,
     issue_token_pair,
     verify_oauth_state,
 )
+from app.services import session_service
 from app.services.auth_service import (
     exchange_github_code,
     get_active_user,
@@ -109,11 +110,13 @@ async def github_callback(code: str, state: str, db: DBDep):
     account.
     """
     try:
-        verify_oauth_state(state)
+        state_claims = verify_oauth_state(state)
     except JWTError:
         raise UnauthorizedError(
             "Invalid or expired sign-in request. Please start again."
         ) from None
+    # Signed and fresh is not enough: a state is good for one sign-in.
+    await session_service.consume_oauth_state(db, state_claims)
 
     user, tokens, is_new = await exchange_github_code(db, code)
     return AuthResponse(
@@ -126,15 +129,26 @@ async def github_callback(code: str, state: str, db: DBDep):
 @router.post("/refresh", response_model=TokenPair)
 async def refresh_tokens(body: RefreshRequest, db: DBDep):
     try:
-        user_id = decode_refresh_token(body.refresh_token)
+        claims = decode_claims(body.refresh_token, "refresh")
     except JWTError:
         raise UnauthorizedError("Invalid or expired refresh token.")
-    # A deactivated or deleted account must not mint itself new tokens.
-    await get_active_user(db, user_id)
-    return issue_token_pair(user_id)
+    # A deactivated, deleted or signed-out account must not mint itself new tokens.
+    user = await get_active_user(db, claims["sub"])
+    await session_service.ensure_session_valid(db, user, claims)
+    # Same session id: signing out later revokes the refreshed tokens too.
+    return issue_token_pair(user.id, claims.get("sid"))
 
 
 @router.post("/logout", status_code=204)
-async def logout(current_user: CurrentUser, response: Response):
-    # Stateless JWT: client discards tokens. Future: add token blocklist.
+async def logout(session: CurrentSession, db: DBDep):
+    """Sign out this session: its access and refresh tokens stop working now."""
+    user, claims = session
+    await session_service.revoke_session(db, user.id, claims.get("sid"))
+    return Response(status_code=204)
+
+
+@router.post("/logout-all", status_code=204)
+async def logout_everywhere(current_user: CurrentUser, db: DBDep):
+    """Sign out every session of this account, on every device, this one included."""
+    await session_service.revoke_all_sessions(db, current_user)
     return Response(status_code=204)
