@@ -7,7 +7,7 @@ Purpose:
 from __future__ import annotations
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from app.api.deps import CurrentUser, DBDep
 
@@ -22,8 +22,17 @@ class UserOut(BaseModel):
 
 
 class UpdateUserRequest(BaseModel):
-    display_name: str | None = None
-    avatar_url: str | None = None
+    display_name: str | None = Field(default=None, max_length=200)
+    avatar_url: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("avatar_url")
+    @classmethod
+    def _https_only(cls, v: str | None) -> str | None:
+        # Rendered as an image for every member of every shared workspace:
+        # no javascript:, data: or plain-http tracking URLs.
+        if v is not None and not v.startswith("https://"):
+            raise ValueError("avatar_url must be an https:// URL.")
+        return v
 
 
 @router.get("/me", response_model=UserOut)

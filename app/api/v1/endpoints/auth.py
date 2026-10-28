@@ -22,6 +22,7 @@ from app.core.security import (
 )
 from app.services.auth_service import (
     exchange_github_code,
+    get_active_user,
     login_with_password,
     register_with_password,
 )
@@ -123,11 +124,13 @@ async def github_callback(code: str, state: str, db: DBDep):
 
 
 @router.post("/refresh", response_model=TokenPair)
-async def refresh_tokens(body: RefreshRequest):
+async def refresh_tokens(body: RefreshRequest, db: DBDep):
     try:
         user_id = decode_refresh_token(body.refresh_token)
     except JWTError:
         raise UnauthorizedError("Invalid or expired refresh token.")
+    # A deactivated or deleted account must not mint itself new tokens.
+    await get_active_user(db, user_id)
     return issue_token_pair(user_id)
 
 

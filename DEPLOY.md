@@ -64,7 +64,7 @@ actual service names if you renamed them).
 |---|---|
 | `WORKER_MODE` | `false` |
 | `APP_ENV` | `production` |
-| `APP_SECRET_KEY` | *(a long random string — run `make secret` locally)* |
+| `APP_SECRET_KEY` | *(a long random string — run `make secret` locally. With `APP_ENV=production` the app refuses to start if this is unset, the default, or under 32 characters)* |
 | `ENCRYPTION_KEYS` | *(a Fernet key — see the warning below)* |
 
 > ### `STORAGE_BACKEND=local` does not work across two services

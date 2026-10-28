@@ -19,7 +19,7 @@ from app.core.security import decode_access_token
 from app.db.session import get_db
 from app.models.user import User
 from app.models.workspace import WorkspaceMember
-from app.services.auth_service import get_user_by_id
+from app.services.auth_service import get_active_user
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -36,7 +36,7 @@ async def get_current_user(
         user_id = decode_access_token(credentials.credentials)
     except JWTError:
         raise UnauthorizedError("Invalid or expired token.")
-    return await get_user_by_id(db, user_id)
+    return await get_active_user(db, user_id)
 
 
 async def get_optional_user(
@@ -47,8 +47,8 @@ async def get_optional_user(
         return None
     try:
         user_id = decode_access_token(credentials.credentials)
-        return await get_user_by_id(db, user_id)
-    except Exception:
+        return await get_active_user(db, user_id)
+    except (JWTError, UnauthorizedError):
         return None
 
 

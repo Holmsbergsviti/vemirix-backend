@@ -11,8 +11,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+_DEFAULT_SECRET_KEY = "change-me-to-a-long-random-string-at-least-32-chars"
 
 
 class Settings(BaseSettings):
@@ -25,9 +27,27 @@ class Settings(BaseSettings):
 
     # ── Application ────────────────────────────────────────────────────────
     app_env: Literal["development", "staging", "production"] = "development"
-    app_secret_key: str = "change-me-to-a-long-random-string-at-least-32-chars"
+    app_secret_key: str = _DEFAULT_SECRET_KEY
     app_base_url: str = "http://localhost:8000"
     frontend_url: str = "http://localhost:3000"
+
+    @model_validator(mode="after")
+    def _refuse_weak_secret_in_production(self) -> "Settings":
+        """
+        APP_SECRET_KEY signs every session token. Left at the published
+        default, anyone can mint a token for any user id and walk in. Starting
+        is refused, with the fix in the message, because there is no safe way
+        to run like that.
+        """
+        if self.app_env == "production" and (
+            self.app_secret_key == _DEFAULT_SECRET_KEY or len(self.app_secret_key) < 32
+        ):
+            raise ValueError(
+                "APP_SECRET_KEY is unset, the default, or shorter than 32 characters, "
+                "and APP_ENV is production: anyone could forge sign-in tokens. "
+                "Set it to a long random value (make secret)."
+            )
+        return self
 
     @property
     def is_production(self) -> bool:
