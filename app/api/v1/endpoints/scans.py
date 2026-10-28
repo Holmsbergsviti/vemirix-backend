@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app.api.deps import CurrentUser, DBDep
 from app.core.config import settings
@@ -18,6 +18,7 @@ from app.core.logging import get_logger
 from app.core.modes import DEFAULT_MODE, MODES, unavailable_reason
 from app.core.plans import get_budget
 from app.models.scan_job import ScanStatus
+from app.services import suppression_service
 from app.services.scan_service import cancel_scan, create_scan_job, get_scan_job, list_findings
 
 router = APIRouter(prefix="/scans", tags=["scans"])
@@ -143,6 +144,20 @@ def _stored(model: type[BaseModel], raw: str | None, job_id: str) -> BaseModel |
         return None
 
 
+def _finding_out(f) -> FindingOut:
+    return FindingOut(
+        id=f.id, category=f.category, severity=f.severity, confidence=f.confidence,
+        title=f.title, description=f.description, file_path=f.file_path,
+        line_start=f.line_start, line_end=f.line_end, evidence=f.evidence,
+        remediation=f.remediation, cve_id=f.cve_id, cvss_score=f.cvss_score,
+        ai_explanation=f.ai_explanation, ai_fix_step=f.ai_fix_step, fingerprint=f.fingerprint,
+        commit_sha=f.commit_sha,
+        agent_verdict=f.agent_verdict, agent_rationale=f.agent_rationale,
+        agent_reported=f.agent_reported,
+        suppressed=f.suppressed, suppressed_reason=f.suppressed_reason,
+    )
+
+
 def _job_out(j) -> ScanJobOut:
     return ScanJobOut(
         id=j.id, repo_id=j.repo_id, status=j.status, mode=j.mode,
@@ -204,20 +219,42 @@ async def get_findings(
     dismissals can always be reviewed.
     """
     findings = await list_findings(db, scan_id, current_user.id, include_suppressed=include_suppressed)
-    return [
-        FindingOut(
-            id=f.id, category=f.category, severity=f.severity, confidence=f.confidence,
-            title=f.title, description=f.description, file_path=f.file_path,
-            line_start=f.line_start, line_end=f.line_end, evidence=f.evidence,
-            remediation=f.remediation, cve_id=f.cve_id, cvss_score=f.cvss_score,
-            ai_explanation=f.ai_explanation, ai_fix_step=f.ai_fix_step, fingerprint=f.fingerprint,
-            commit_sha=f.commit_sha,
-            agent_verdict=f.agent_verdict, agent_rationale=f.agent_rationale,
-            agent_reported=f.agent_reported,
-            suppressed=f.suppressed, suppressed_reason=f.suppressed_reason,
-        )
-        for f in findings
-    ]
+    return [_finding_out(f) for f in findings]
+
+
+class DismissRequest(BaseModel):
+    # "false_positive": the scanner is wrong. "accepted_risk": it is right,
+    # and the team has decided to live with it.
+    kind: str = Field(pattern="^(false_positive|accepted_risk)$")
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+class FindingChangeOut(BaseModel):
+    """The finding as changed, and the scan rescored without (or with) it."""
+
+    finding: FindingOut
+    scan: ScanJobOut
+
+
+@router.post("/{scan_id}/findings/{finding_id}/dismiss", response_model=FindingChangeOut)
+async def dismiss_finding(
+    scan_id: str, finding_id: str, body: DismissRequest, current_user: CurrentUser, db: DBDep,
+):
+    """
+    Dismiss a finding. It leaves the score now, and matching findings (same
+    rule, title and file) are dismissed in every later scan of the repository.
+    """
+    job, finding = await suppression_service.suppress(
+        db, scan_id, finding_id, current_user, body.kind, body.reason,
+    )
+    return FindingChangeOut(finding=_finding_out(finding), scan=_job_out(job))
+
+
+@router.delete("/{scan_id}/findings/{finding_id}/dismiss", response_model=FindingChangeOut)
+async def restore_finding(scan_id: str, finding_id: str, current_user: CurrentUser, db: DBDep):
+    """Count a dismissed finding again, including one the AI triage agent dismissed."""
+    job, finding = await suppression_service.restore(db, scan_id, finding_id, current_user)
+    return FindingChangeOut(finding=_finding_out(finding), scan=_job_out(job))
 
 
 @router.get("/{scan_id}/report")

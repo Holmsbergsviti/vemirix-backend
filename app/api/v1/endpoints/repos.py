@@ -11,6 +11,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from app.api.deps import CurrentUser, DBDep
+from app.services import suppression_service
 from app.services.repo_service import attach_repo, detach_repo, get_repo, list_repos
 from app.services.scan_service import list_branches, list_scan_jobs
 from app.services.web.ownership import set_deployed_url
@@ -152,6 +153,39 @@ async def get_repo_branches(
         BranchOut(name=b["name"], protected=b["protected"], is_default=b["name"] == repo.default_branch)
         for b in branches
     ]
+
+
+class DismissalOut(BaseModel):
+    id: str
+    category: str
+    title: str
+    file_path: str | None
+    kind: str
+    reason: str | None
+    created_by: str | None
+    created_at: str
+
+
+@router.get("/{repo_id}/dismissals", response_model=list[DismissalOut])
+async def list_dismissals(workspace_id: str, repo_id: str, current_user: CurrentUser, db: DBDep):
+    """Findings dismissed for this repository, newest first. Applied to every new scan."""
+    records = await suppression_service.list_for_repo(db, workspace_id, repo_id, current_user.id)
+    return [
+        DismissalOut(
+            id=r.id, category=r.category, title=r.title, file_path=r.file_path,
+            kind=r.kind, reason=r.reason, created_by=r.created_by,
+            created_at=r.created_at.isoformat() if r.created_at else "",
+        )
+        for r in records
+    ]
+
+
+@router.delete("/{repo_id}/dismissals/{dismissal_id}", status_code=204)
+async def remove_dismissal(
+    workspace_id: str, repo_id: str, dismissal_id: str, current_user: CurrentUser, db: DBDep
+):
+    """Stop dismissing this finding in future scans. Past scans are unchanged."""
+    await suppression_service.remove(db, workspace_id, repo_id, dismissal_id, current_user.id)
 
 
 @router.get("/{repo_id}/scans", response_model=list[ScanJobOut])

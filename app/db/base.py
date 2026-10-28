@@ -43,6 +43,7 @@ def new_uuid() -> str:
 from app.models import (  # noqa: F401, E402
     ai_usage,
     finding,
+    finding_suppression,
     repo,
     scan_job,
     user,
