@@ -137,6 +137,21 @@ class GitHubService:
         _raise_for_status(resp)
         return resp.json()
 
+    async def get_repo_by_id(self, access_token: str, repo_id: int) -> dict | None:
+        """
+        The repository as this token sees it, by GitHub's numeric id, or None
+        if the token cannot see it (GitHub answers 404 for both "no such repo"
+        and "not yours", so the two cannot and need not be told apart).
+        """
+        resp = await self._client.get(
+            f"/repositories/{int(repo_id)}",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        if resp.status_code in (403, 404):
+            return None
+        _raise_for_status(resp)
+        return resp.json()
+
     async def list_branches(
         self, access_token: str, owner: str, repo: str, max_pages: int = 3
     ) -> list[dict]:

@@ -279,20 +279,20 @@ Attach a GitHub repo to the workspace.
 
 **Body:**
 ```json
-{
-  "github_repo_id": 12345678,
-  "owner": "octocat",
-  "name": "hello-world",
-  "full_name": "octocat/hello-world",
-  "private": false,
-  "default_branch": "main",
-  "description": "...",
-  "clone_url": "https://github.com/octocat/hello-world.git"
-}
+{ "github_repo_id": 12345678 }
 ```
-`private`, `default_branch`, `description` and `clone_url` are optional.
+Only `github_repo_id` is used. The repository is looked up on GitHub with the
+**caller's own** GitHub grant, and owner, name, visibility, default branch and
+description are taken from GitHub. Other fields (`owner`, `name`, `full_name`,
+`private`, ...) are still accepted for older clients and ignored.
+
+Scans clone with any member's GitHub token, so this check is what stops a
+member attaching a private repository only another member can read.
 
 **Response `201`:** repo object (as above).
+- `404` — the caller's GitHub account cannot see that repository.
+- `403 github_reauth_required` — the caller has no working GitHub connection.
+- `409` — already attached.
 
 ### `GET /workspaces/{workspace_id}/repos/{repo_id}`
 Get a single attached repo.
@@ -382,7 +382,14 @@ a UI rather than letting the create call fail.
 ]
 ```
 
-**Response `202`:** full scan job with `status: "queued"`.
+**Response `202`:** full scan job with `status: "queued"`. If the job queue
+cannot be reached the job comes back `status: "failed"` with an
+`error_message`, rather than sitting queued forever.
+
+Scan objects also carry `executive_summary`
+(`{overview, top_risks[], immediate_actions[], positive_notes[]}`) and
+`fix_plan` (`{summary, steps[{order, title, finding_titles[], action,
+verification, priority}]}`), both null until the AI stage has written them.
 
 **Admission control.** The request is checked against the workspace's plan
 *before* anything is enqueued, so a refusal is immediate rather than a job that
