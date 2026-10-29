@@ -194,9 +194,16 @@ async def authenticate(db: AsyncSession, raw: str) -> AgentPrincipal:
     than it helps the owner, who can see the key's state in the app.
     """
     refused = UnauthorizedError("Invalid, expired or revoked API key.")
-    if not looks_like_api_key(raw):
+    if raw.startswith("vmo_"):
+        # An MCP client's OAuth access token: it stands for the connection's
+        # key, and from here on is checked exactly like one.
+        from app.services.mcp_oauth_service import key_for_access_token
+
+        key = await key_for_access_token(db, raw)
+    elif looks_like_api_key(raw):
+        key = await db.scalar(select(ApiKey).where(ApiKey.key_hash == _hash(raw)))
+    else:
         raise refused
-    key = await db.scalar(select(ApiKey).where(ApiKey.key_hash == _hash(raw)))
     if key is None or key.revoked_at is not None:
         raise refused
     now = datetime.now(UTC)

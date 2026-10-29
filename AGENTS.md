@@ -47,8 +47,9 @@ CI runs exactly these three. All must pass before merging.
 - **Access control**: every service function takes the acting user id and checks
   workspace membership. Agent/API-key code lives in `app/services/agent_service.py`
   and must also confine itself to the key's workspace (404 outside it).
-- **API keys** are accepted only on `/api/v1/agent/*` and `/mcp`
-  (`app/api/agent_deps.py`). Do not add key auth to `app/api/deps.py`.
+- **API keys** (and MCP OAuth access tokens `vmo_...`, which resolve to a key)
+  are accepted only on `/api/v1/agent/*` and `/mcp` (`app/api/agent_deps.py`).
+  Do not add key auth to `app/api/deps.py`.
 - Changing a response shape the frontend reads: update `vemirix-frontend`
   `src/lib/api/types.ts` in a matching PR.
 
@@ -62,6 +63,6 @@ CI runs exactly these three. All must pass before merging.
 | `app/scanners/` | secrets, deps, SAST (python + polyglot), history, web |
 | `app/core/modes.py`, `plans.py` | scan modes and plan budgets |
 | `app/ai/` | providers, triage agent, summaries |
-| `app/mcp/` | MCP server for outside agents |
+| `app/mcp/` | MCP server for outside agents (`oauth.py`: sign-in for connectors) |
 | `evals/` | labelled scanner benchmark |
 | `docs/` | api.md, architecture.md, scanning.md, agents.md |

@@ -35,6 +35,9 @@ class ApiKeyOut(BaseModel):
     created_at: str
     expires_at: str | None
     last_used_at: str | None
+    # True for a connection an MCP client made through OAuth (a connector),
+    # rather than a key someone created and pasted.
+    oauth_client: bool = False
 
 
 class CreatedApiKeyOut(ApiKeyOut):
@@ -48,6 +51,7 @@ def _out(k) -> ApiKeyOut:
         created_at=k.created_at.isoformat() if k.created_at else "",
         expires_at=k.expires_at.isoformat() if k.expires_at else None,
         last_used_at=k.last_used_at.isoformat() if k.last_used_at else None,
+        oauth_client=k.oauth_client_id is not None,
     )
 
 

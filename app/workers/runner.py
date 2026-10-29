@@ -11,6 +11,7 @@ from arq import cron
 from arq.connections import RedisSettings
 
 from app.db.session import AsyncSessionLocal
+from app.services import mcp_oauth_service
 from app.services.scan_service import SCAN_JOB_TIMEOUT_SECONDS, fail_stale_jobs
 from app.services.session_service import purge_expired
 from app.workers.queue import get_redis_settings
@@ -20,11 +21,13 @@ from app.workers.tasks import run_scan
 async def reap_stale_scans(ctx: dict) -> int:
     """Fail scans whose worker died, so they stop blocking their repository.
 
-    Also drops sign-out records for tokens that have expired anyway.
+    Also drops sign-out records and MCP OAuth codes and tokens that have
+    expired anyway.
     """
     async with AsyncSessionLocal() as db:
         count = await fail_stale_jobs(db)
         await purge_expired(db)
+        await mcp_oauth_service.purge_expired(db)
         await db.commit()
     return count
 
