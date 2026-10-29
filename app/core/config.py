@@ -130,6 +130,11 @@ class Settings(BaseSettings):
     ai_triage_model_profile: Literal["fast", "balanced", "best"] = "balanced"
     ai_triage_max_tokens: int = 400_000
 
+    # ── Agent API (API keys) ───────────────────────────────────────────────
+    # Requests per minute per API key on /api/v1/agent and /mcp, with bursts up
+    # to the same number. Counted per API process. 0 turns the limit off.
+    agent_rate_limit_per_minute: int = 120
+
     # ── Workers / Clone sandbox ────────────────────────────────────────────
     clone_base_dir: str = str(Path(tempfile.gettempdir()) / "vemirix-clones")
     max_concurrent_scans_per_workspace: int = 3

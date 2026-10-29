@@ -110,7 +110,12 @@ def _error_response(
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(VemirixError)
     async def vemirix_error_handler(request: Request, exc: VemirixError) -> JSONResponse:
-        return _error_response(exc.status_code, exc.error_code, exc.message, exc.detail)
+        response = _error_response(exc.status_code, exc.error_code, exc.message, exc.detail)
+        if isinstance(exc, RateLimitError) and isinstance(exc.detail, dict):
+            retry_after = exc.detail.get("retry_after_seconds")
+            if isinstance(retry_after, int):
+                response.headers["Retry-After"] = str(retry_after)
+        return response
 
     @app.exception_handler(404)
     async def not_found_handler(request: Request, exc: Exception) -> JSONResponse:

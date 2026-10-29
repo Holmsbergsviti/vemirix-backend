@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ForbiddenError, NotFoundError, UnauthorizedError, ValidationError
 from app.core.logging import get_logger
+from app.core.rate_limit import agent_limiter
 from app.db.base import new_uuid
 from app.models.api_key import ApiKey, ApiKeyScope
 from app.models.user import User
@@ -211,3 +212,8 @@ async def authenticate(db: AsyncSession, raw: str) -> AgentPrincipal:
     if key.last_used_at is None or now - _utc(key.last_used_at) > _LAST_USED_GRANULARITY:
         key.last_used_at = now
     return AgentPrincipal(key=key, user=user, workspace=workspace, role=member.role)
+
+
+def charge(p: AgentPrincipal, cost: int = 1) -> None:
+    """Count `cost` requests against the key's rate limit, or raise RateLimitError."""
+    agent_limiter.take(p.key.id, cost)

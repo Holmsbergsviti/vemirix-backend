@@ -156,7 +156,16 @@ Every scan in a response has `done` (true once succeeded, failed or cancelled)
 and `web_url` (the scan in the Vemirix app). Scans an API key started carry its
 `api_key_id`. Errors use the normal shape: `{"error": "<code>", "message": "..."}`
 with 401 (bad key), 403 (missing scope), 404 (not in this workspace), 402 (plan
-limit), 422 (invalid), 429 (too many scans running).
+limit), 422 (invalid), 429 (too many scans running, or the key's rate limit).
+
+### Rate limit
+
+Each key may make `AGENT_RATE_LIMIT_PER_MINUTE` requests a minute (default
+120, bursts up to the same number), shared between the REST API and `/mcp`.
+Each call in an MCP batch counts. Over the limit the answer is 429
+`rate_limit_exceeded` with a `Retry-After` header and
+`detail.retry_after_seconds`. A long-polling `get_scan(wait_seconds=25)` is one
+request, so waiting on a scan never runs into it.
 
 ### CI example
 

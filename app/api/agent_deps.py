@@ -18,7 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.deps import DBDep
 from app.core.errors import UnauthorizedError
-from app.services.api_key_service import AgentPrincipal, authenticate
+from app.services.api_key_service import AgentPrincipal, authenticate, charge
 
 _bearer = HTTPBearer(auto_error=False, description="A Vemirix API key: vmx_...")
 
@@ -45,7 +45,9 @@ async def get_agent_principal(
             "API key required. Send it as 'Authorization: Bearer vmx_...'. "
             "Create one in Vemirix, under Agents."
         )
-    return await authenticate(db, raw)
+    principal = await authenticate(db, raw)
+    charge(principal)
+    return principal
 
 
 AgentDep = Annotated[AgentPrincipal, Depends(get_agent_principal)]
