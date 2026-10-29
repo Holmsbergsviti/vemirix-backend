@@ -583,3 +583,55 @@ async def test_dismiss_over_mcp_and_outside_workspace(client, auth_headers, test
         "name": "restore_finding", "arguments": {"finding_id": foreign.id},
     }))
     assert is_err and text.startswith("not_found")
+
+
+# ── Rate limit ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_per_key(client, auth_headers, test_workspace, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "agent_rate_limit_per_minute", 3)
+    raw = (await _key(client, auth_headers, test_workspace.id))["key"]
+    other = (await _key(client, auth_headers, test_workspace.id))["key"]
+
+    for _ in range(3):
+        assert (await client.get("/api/v1/agent/whoami", headers=_bearer(raw))).status_code == 200
+    resp = await client.get("/api/v1/agent/whoami", headers=_bearer(raw))
+    assert resp.status_code == 429
+    assert resp.json()["error"] == "rate_limit_exceeded"
+    assert int(resp.headers["Retry-After"]) >= 1
+    # MCP shares the same budget.
+    assert (await _rpc(client, raw, "ping")).status_code == 429
+    # Another key is unaffected.
+    assert (await client.get("/api/v1/agent/whoami", headers=_bearer(other))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_counts_each_call_in_a_batch(client, auth_headers, test_workspace, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "agent_rate_limit_per_minute", 3)
+    raw = (await _key(client, auth_headers, test_workspace.id))["key"]
+    batch = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(2)]
+    assert (await client.post("/mcp", json=batch, headers=_bearer(raw))).status_code == 200
+    # One token left; a two-call batch is refused whole.
+    assert (await client.post("/mcp", json=batch, headers=_bearer(raw))).status_code == 429
+    assert (await _rpc(client, raw, "ping")).status_code == 200
+
+
+def test_token_bucket_refills():
+    from app.core.errors import RateLimitError
+    from app.core.rate_limit import TokenBucket
+    clock = [1000.0]
+    bucket = TokenBucket(lambda: 60, "test")
+    with patch("app.core.rate_limit.time.monotonic", lambda: clock[0]):
+        bucket.take("k", 60)
+        with pytest.raises(RateLimitError):
+            bucket.take("k")
+        clock[0] += 2  # one a second
+        bucket.take("k", 2)
+        with pytest.raises(RateLimitError):
+            bucket.take("k")
+        # Oversized costs are capped at the bucket, so they can succeed eventually.
+        clock[0] += 120
+        bucket.take("k", 500)

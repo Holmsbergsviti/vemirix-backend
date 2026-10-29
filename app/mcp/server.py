@@ -31,7 +31,7 @@ from app.api.deps import DBDep
 from app.core.errors import VemirixError
 from app.core.logging import get_logger
 from app.mcp.tools import TOOLS_BY_NAME, tools_for
-from app.services.api_key_service import authenticate
+from app.services.api_key_service import authenticate, charge
 
 logger = get_logger(__name__)
 
@@ -159,6 +159,10 @@ async def mcp_endpoint(
         body = json.loads(await request.body())
     except (json.JSONDecodeError, UnicodeDecodeError):
         return JSONResponse(_error(None, PARSE_ERROR, "Parse error."), status_code=400)
+
+    # One request per JSON-RPC call, so a batch cannot get round the limit.
+    calls = [m for m in body if isinstance(m, dict) and "id" in m] if isinstance(body, list) else [body]
+    charge(principal, len(calls))
 
     if isinstance(body, list):
         # Batches were dropped from the spec in 2025-06-18; accepted for older clients.
