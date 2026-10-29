@@ -24,6 +24,10 @@ class User(Base, TimestampMixin):
     display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # "Sign out everywhere": session tokens issued before this are refused.
+    tokens_valid_after: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Relationships
     github_identity: Mapped[GitHubIdentity | None] = relationship(

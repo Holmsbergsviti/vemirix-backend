@@ -78,7 +78,7 @@ knowing because anything written against the old doc is wrong:
 | statuses `pending` → `completed` | **`queued` → `running` → `succeeded`** \| `failed` \| `cancelled` |
 | `/auth/login` returns a token pair | returns `AuthResponse` — `{ user, tokens, is_new }` |
 | `/auth/github/authorize` redirects | returns `{ url, state }` as JSON; the client navigates |
-| `/auth/logout` invalidates the refresh token | stateless; it does not (tracked below) |
+| `/auth/logout` invalidates the refresh token | it does (since 28.10.2026), plus `/auth/logout-all` |
 | repo field `private`, has `created_at` | **`is_private`**, plus `description`; no timestamps, no last-scan fields |
 | GitHub repos have `owner.login` | no owner object — split it out of `full_name` |
 | invite body `email` | **`user_email`**; role is `admin` \| `member` only |
@@ -126,7 +126,7 @@ Small, high-leverage improvements on the existing base.
       resolved packages are now checked. Regenerate with `make lock`.
 - [ ] **Activate the AI layer in prod** — provider keys + prompt tuning; cache explanations by fingerprint.
 - [ ] **Report delivery** — finish S3/R2 wiring; signed, expiring download links.
-- [ ] **Security hardening** (from `SECURITY.md`): ~~encrypt GitHub tokens at rest~~ (done 21.09.2026 — Fernet keyring, `app/core/crypto.py`; KMS-backed envelope encryption remains the upgrade path), JWT revocation list on logout, per-endpoint rate limiting.
+- [ ] **Security hardening** (from `SECURITY.md`): ~~encrypt GitHub tokens at rest~~ (done 21.09.2026 — Fernet keyring, `app/core/crypto.py`; KMS-backed envelope encryption remains the upgrade path), ~~JWT revocation list on logout~~ (done 28.10.2026), per-endpoint rate limiting (failed sign-ins done 28.10.2026).
 - [ ] **Finding lifecycle** — suppressions, "won't fix", and a per-repo baseline so rescans only surface *new* issues. The `Finding` model already has `suppressed` / `suppressed_reason` columns that `FindingOut` does not return; the UI already renders a Suppress control, disabled, waiting on this.
 - [x] **Secrets + dependencies for 8 language ecosystems** (22.09.2026) — npm, Go,
       RubyGems, Maven, Cargo, NuGet, Packagist alongside PyPI, with per-language

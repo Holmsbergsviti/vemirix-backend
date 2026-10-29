@@ -104,10 +104,12 @@ from outside.
   encryption with a KMS would narrow that, and the deployment has no KMS;
   moving to one means changing `_keyring()` in `app/core/crypto.py` and nothing
   else.
-- **Logout is client-side only.** JWTs are stateless with no server-side
-  blocklist, so a token remains valid until it expires. A revocation list is
-  planned.
+- **Sign-out is enforced server-side** (28.10.2026). Tokens carry a session
+  id; `/auth/logout` revokes that session and `/auth/logout-all` revokes every
+  session of the account (`app/services/session_service.py`). Each OAuth
+  `state` is accepted once.
 - **Dependency scanning depends on the OSV API.** If OSV is unreachable the
   dependency scanner returns no findings (fails open) rather than blocking the
   scan; secrets and SAST are unaffected.
-- No per-endpoint rate limiting yet beyond the one-active-scan-per-repo guard.
+- Rate limiting is limited to failed password sign-ins (per email, per API
+  process) and the one-active-scan-per-repo guard.

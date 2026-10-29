@@ -5,6 +5,7 @@ Purpose:
 - JWT/session helpers, password hashing helpers, token validation.
 - Shared security primitives used by auth endpoints and services.
 """
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -37,16 +38,25 @@ def _create_token(data: dict[str, Any], expires_delta: timedelta) -> str:
     return jwt.encode(payload, settings.app_secret_key, algorithm=settings.jwt_algorithm)
 
 
-def create_access_token(user_id: str) -> str:
+def new_session_id() -> str:
+    return uuid.uuid4().hex
+
+
+# `sid` names the sign-in session. An access/refresh pair shares it and a
+# refresh keeps it, so signing out revokes the session however many times it
+# was refreshed. See app/services/session_service.py.
+
+
+def create_access_token(user_id: str, sid: str | None = None) -> str:
     return _create_token(
-        {"sub": user_id, "type": "access"},
+        {"sub": user_id, "type": "access", "sid": sid or new_session_id()},
         timedelta(minutes=settings.access_token_expire_minutes),
     )
 
 
-def create_refresh_token(user_id: str) -> str:
+def create_refresh_token(user_id: str, sid: str | None = None) -> str:
     return _create_token(
-        {"sub": user_id, "type": "refresh"},
+        {"sub": user_id, "type": "refresh", "sid": sid or new_session_id()},
         timedelta(days=settings.refresh_token_expire_days),
     )
 
@@ -66,19 +76,30 @@ def create_oauth_state(ttl_seconds: int = 600) -> str:
     reachable by the attacker.
 
     Signing it lets the server confirm it issued the value without storing
-    anything. Note the limit: this proves authenticity and freshness, not
-    single use. A state could be replayed inside its TTL. Making it truly
-    one-shot needs a store — Redis is already a dependency, so that is a
-    reasonable hardening step later.
+    anything. Single use is enforced separately: the callback records the
+    state's `jti` once it is used (session_service.consume_oauth_state).
     """
-    return _create_token({"type": "oauth_state"}, timedelta(seconds=ttl_seconds))
+    return _create_token(
+        {"type": "oauth_state", "jti": uuid.uuid4().hex}, timedelta(seconds=ttl_seconds)
+    )
 
 
-def verify_oauth_state(state: str) -> None:
-    """Raise JWTError unless this state was issued by us and has not expired."""
+def verify_oauth_state(state: str) -> dict[str, Any]:
+    """Return the state's claims, or raise JWTError unless we issued it and it is unexpired."""
     payload = jwt.decode(state, settings.app_secret_key, algorithms=[settings.jwt_algorithm])
     if payload.get("type") != "oauth_state":
         raise JWTError("Not an OAuth state token")
+    return payload
+
+
+def decode_claims(token: str, token_type: str) -> dict[str, Any]:
+    """The claims of a session token of `token_type`, or JWTError."""
+    payload = jwt.decode(token, settings.app_secret_key, algorithms=[settings.jwt_algorithm])
+    if payload.get("type") != token_type:
+        raise JWTError(f"Not a {token_type} token")
+    if not payload.get("sub"):
+        raise JWTError("Missing subject")
+    return payload
 
 
 def decode_access_token(token: str) -> str:
@@ -115,8 +136,10 @@ class TokenPair(BaseModel):
     token_type: str = "bearer"
 
 
-def issue_token_pair(user_id: str) -> TokenPair:
+def issue_token_pair(user_id: str, sid: str | None = None) -> TokenPair:
+    """A new access/refresh pair. Pass `sid` to continue an existing session."""
+    sid = sid or new_session_id()
     return TokenPair(
-        access_token=create_access_token(user_id),
-        refresh_token=create_refresh_token(user_id),
+        access_token=create_access_token(user_id, sid),
+        refresh_token=create_refresh_token(user_id, sid),
     )
