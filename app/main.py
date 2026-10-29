@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.crypto import is_configured
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.mcp.oauth import router as mcp_oauth_router
 from app.mcp.server import router as mcp_router
 
 configure_logging(debug=settings.debug)
@@ -88,6 +89,8 @@ def create_app() -> FastAPI:
     app.include_router(v1_router)
     # MCP server for AI agents (API-key auth). See app/mcp/server.py.
     app.include_router(mcp_router)
+    # OAuth for MCP clients (connectors). See app/mcp/oauth.py.
+    app.include_router(mcp_oauth_router)
 
     @app.get("/health", tags=["health"])
     async def health_check():

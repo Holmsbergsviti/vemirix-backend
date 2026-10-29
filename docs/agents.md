@@ -49,6 +49,34 @@ Send it as `Authorization: Bearer vmx_...` (or `X-API-Key: vmx_...`).
 
 ## 2. Connect an agent (MCP)
 
+**claude.ai, Claude Desktop and other connector UIs: sign in, no key**
+
+Add a custom connector with the URL `https://<api-host>/mcp` and nothing else.
+The client finds the sign-in from the server, opens Vemirix in a browser, and
+the person picks a workspace and what the connection may do (read, scan,
+triage). The connection then appears under **Agents → API keys** with the
+client's name and a *connector* tag; revoking it there disconnects it.
+
+What the server implements (MCP authorization spec, OAuth 2.1):
+
+| | |
+|---|---|
+| `401` on `/mcp` | `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"` (`error="invalid_token"` for a bad or expired token) |
+| `GET /.well-known/oauth-protected-resource[/mcp]` | RFC 9728: resource `https://<api-host>/mcp`, authorization server `https://<api-host>` |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata |
+| `POST /oauth/register` | Dynamic Client Registration (RFC 7591). Public clients only (`token_endpoint_auth_method: none`). Redirect URIs: https, http on localhost, or an app scheme (`cursor://...`) |
+| `GET /oauth/authorize` | `response_type=code`, PKCE `S256` required, `resource` (RFC 8707) checked. Sends the browser to the app's `/app/connect` consent page |
+| `POST /oauth/token` | `authorization_code` (PKCE verified) and `refresh_token`. Access tokens `vmo_...` last 1 h; refresh tokens `vmr_...` last 90 days and rotate on every use |
+
+Safety rules: a replayed code or a reused refresh token revokes the connection;
+the person can narrow the scopes the client asked for but never widen them;
+reconnecting the same client to the same workspace replaces the old
+connection. A connection is an API key in every other way: same workspace
+confinement, scopes, rate limit and revocation. `APP_BASE_URL` must be the
+API's public URL, since it is the OAuth issuer. Verified with the official MCP
+Python SDK (2.3) client: discovery, registration, consent, code exchange and
+tool calls.
+
 **Claude Code**
 
 ```bash
@@ -69,7 +97,7 @@ claude mcp add --transport http vemirix https://<api-host>/mcp \
 }
 ```
 
-**Clients that only run local servers** (e.g. Claude Desktop's config file) use
+**Clients that only run local servers** and cannot use a connector use
 the standard-library bridge in `scripts/mcp_stdio_bridge.py`:
 
 ```json

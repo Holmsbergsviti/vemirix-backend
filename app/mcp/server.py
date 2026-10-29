@@ -8,6 +8,11 @@ Purpose:
     claude mcp add --transport http vemirix https://<api-host>/mcp \\
         --header "Authorization: Bearer vmx_..."
 
+Clients that cannot take a header (claude.ai and Claude Desktop connectors)
+sign in with OAuth instead: a 401 here points them at the protected-resource
+metadata, and the access token they come back with works like a key. See
+app/mcp/oauth.py.
+
 Stateless by design: every request carries the key, there is no session id and
 no server-to-client stream (GET answers 405, which the transport spec allows).
 That keeps it behind any load balancer with no sticky sessions, at the cost of
@@ -28,9 +33,10 @@ from pydantic import BaseModel
 
 from app.api.agent_deps import presented_key
 from app.api.deps import DBDep
-from app.core.errors import VemirixError
+from app.core.errors import UnauthorizedError, VemirixError
 from app.core.logging import get_logger
 from app.mcp.tools import TOOLS_BY_NAME, tools_for
+from app.services import mcp_oauth_service
 from app.services.api_key_service import authenticate, charge
 
 logger = get_logger(__name__)
@@ -139,6 +145,22 @@ async def _handle(db, principal, msg: Any) -> dict | None:
     return _error(id_, METHOD_NOT_FOUND, f"Method not found: {method}")
 
 
+def _unauthorized(message: str, error: str | None = None) -> JSONResponse:
+    """
+    401 with the pointer an MCP client follows to sign in: the protected
+    resource metadata names the authorization server (MCP authorization spec,
+    RFC 9728). Clients that send an API key never get here.
+    """
+    challenge = f'Bearer realm="vemirix", resource_metadata="{mcp_oauth_service.resource_metadata_url()}"'
+    if error:
+        challenge += f', error="{error}"'
+    return JSONResponse(
+        status_code=401,
+        content={"error": "unauthorized", "message": message},
+        headers={"WWW-Authenticate": challenge},
+    )
+
+
 @router.post("/mcp")
 async def mcp_endpoint(
     request: Request,
@@ -148,12 +170,12 @@ async def mcp_endpoint(
 ):
     raw = presented_key(credentials, x_api_key)
     if not raw:
-        return JSONResponse(
-            status_code=401,
-            content={"error": "unauthorized", "message": "API key required: Authorization: Bearer vmx_..."},
-            headers={"WWW-Authenticate": 'Bearer realm="vemirix"'},
-        )
-    principal = await authenticate(db, raw)  # UnauthorizedError -> 401 via the app handler
+        return _unauthorized("API key or OAuth sign-in required: Authorization: Bearer vmx_...")
+    try:
+        principal = await authenticate(db, raw)
+    except UnauthorizedError as exc:
+        # `invalid_token` tells an OAuth client to refresh, or sign in again.
+        return _unauthorized(exc.message, error="invalid_token")
 
     try:
         body = json.loads(await request.body())

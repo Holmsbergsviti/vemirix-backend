@@ -61,6 +61,12 @@ class ApiKey(Base, TimestampMixin):
     # Revoked keys are kept, not deleted, so scans they started still say which
     # key started them.
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set for a key made by an MCP client's OAuth consent rather than by hand.
+    # Its secret is never shown; the client holds access and refresh tokens
+    # that point here (app/models/oauth.py).
+    oauth_client_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("oauth_clients.id", ondelete="SET NULL"), nullable=True
+    )
 
     @property
     def scope_set(self) -> frozenset[str]:

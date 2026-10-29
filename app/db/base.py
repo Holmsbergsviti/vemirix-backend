@@ -45,6 +45,7 @@ from app.models import (  # noqa: F401, E402
     api_key,
     finding,
     finding_suppression,
+    oauth,
     repo,
     revoked_token,
     scan_job,
