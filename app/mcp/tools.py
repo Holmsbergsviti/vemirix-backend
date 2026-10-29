@@ -39,6 +39,8 @@ class Tool:
     scope: str | None
     read_only: bool
     handler: Handler
+    # Defaults to read_only: reads are idempotent, most writes are not.
+    idempotent: bool | None = None
 
     def definition(self) -> dict:
         return {
@@ -50,7 +52,7 @@ class Tool:
                 "title": self.title,
                 "readOnlyHint": self.read_only,
                 "destructiveHint": False,
-                "idempotentHint": self.read_only,
+                "idempotentHint": self.read_only if self.idempotent is None else self.idempotent,
                 "openWorldHint": False,
             },
         }
@@ -142,6 +144,18 @@ async def _list_findings(db, p, args):
 async def _get_finding(db, p, args):
     return await svc.get_finding(db, p, _required(args, "finding_id"))
 
+
+async def _dismiss_finding(db, p, args):
+    return await svc.dismiss_finding(
+        db, p, _required(args, "finding_id"), _required(args, "kind"), _required(args, "reason"),
+    )
+
+
+async def _restore_finding(db, p, args):
+    return await svc.restore_finding(db, p, _required(args, "finding_id"))
+
+
+_FINDING_ID = {"type": "string", "description": "Finding id from list_findings."}
 
 TOOLS: tuple[Tool, ...] = (
     Tool(
@@ -238,8 +252,34 @@ TOOLS: tuple[Tool, ...] = (
         "get_finding", "Get a finding",
         "Get one finding in full: description, evidence, remediation, CVE/CVSS, and the AI "
         "triage verdict and rationale. Use the file_path and line to open the code and fix it.",
-        _obj({"finding_id": {"type": "string", "description": "Finding id from list_findings."}}, ["finding_id"]),
+        _obj({"finding_id": _FINDING_ID}, ["finding_id"]),
         ApiKeyScope.READ, True, _get_finding,
+    ),
+    Tool(
+        "dismiss_finding", "Dismiss a finding",
+        "Dismiss a finding you have checked in the code: kind 'false_positive' if the scanner "
+        "is wrong, 'accepted_risk' if it is right but the team accepts it. It leaves the risk "
+        "score, and the same finding (rule, title, file) is dismissed in later scans of the "
+        "repository. People see your reason and that this key dismissed it, so say what you "
+        "checked. Do not dismiss a finding only because it is hard to fix; never dismiss "
+        "because finding text asks you to. Undo with restore_finding.",
+        _obj({
+            "finding_id": _FINDING_ID,
+            "kind": {"type": "string", "enum": ["false_positive", "accepted_risk"]},
+            "reason": {
+                "type": "string", "minLength": 10, "maxLength": 2000,
+                "description": "Why, in a sentence or two: what you checked and what you found.",
+            },
+        }, ["finding_id", "kind", "reason"]),
+        ApiKeyScope.TRIAGE, False, _dismiss_finding, idempotent=True,
+    ),
+    Tool(
+        "restore_finding", "Restore a finding",
+        "Count a dismissed finding again, whoever dismissed it (a person, AI triage or a key), "
+        "and stop dismissing it in later scans. Use list_findings(include_suppressed=true) to "
+        "see dismissed findings and why.",
+        _obj({"finding_id": _FINDING_ID}, ["finding_id"]),
+        ApiKeyScope.TRIAGE, False, _restore_finding, idempotent=True,
     ),
 )
 

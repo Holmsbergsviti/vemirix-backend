@@ -31,8 +31,12 @@ class ApiKeyScope:
     # Start and cancel scans. Implies nothing else: a key that should also
     # read results needs `read` too.
     SCAN = "scan"
+    # Dismiss findings (false positive / accepted risk) and restore them. This
+    # changes the score people see and carries to later scans, so it is its
+    # own scope rather than part of `scan`.
+    TRIAGE = "triage"
 
-    ALL = ("read", "scan")
+    ALL = ("read", "scan", "triage")
 
 
 class ApiKey(Base, TimestampMixin):

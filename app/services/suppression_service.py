@@ -76,9 +76,16 @@ async def _finding(db: AsyncSession, scan_id: str, finding_id: str, user_id: str
     return job, finding
 
 
+def _who(user: User, via: str | None) -> str:
+    name = user.display_name or user.email
+    return f"{name} via {via}" if via else name
+
+
 async def suppress(
     db: AsyncSession, scan_id: str, finding_id: str, user: User, kind: str, reason: str | None,
+    via: str | None = None,
 ) -> tuple[ScanJob, Finding]:
+    """`via` names what acted for `user`, e.g. an API key, in the shown reason."""
     if kind not in KINDS:
         raise ValidationError(f"kind must be one of: {', '.join(KINDS)}.")
     job, finding = await _finding(db, scan_id, finding_id, user.id)
@@ -100,9 +107,9 @@ async def suppress(
         record.kind, record.reason, record.created_by = kind, reason, user.id
 
     finding.suppressed = True
-    finding.suppressed_reason = _reason_text(kind, user.display_name or user.email, reason)
+    finding.suppressed_reason = _reason_text(kind, _who(user, via), reason)
     await rescore(db, job)
-    logger.info("Finding dismissed", scan_id=job.id, finding_id=finding.id, kind=kind, by=user.id)
+    logger.info("Finding dismissed", scan_id=job.id, finding_id=finding.id, kind=kind, by=user.id, via=via)
     return job, finding
 
 

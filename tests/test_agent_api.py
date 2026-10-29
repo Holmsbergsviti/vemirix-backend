@@ -493,3 +493,93 @@ async def test_mcp_batch(client, auth_headers, test_workspace):
     replies = resp.json()
     assert [r["id"] for r in replies] == [1, 2, 3]
     assert replies[2]["result"]["isError"] is False
+
+
+# ── Dismiss / restore ──────────────────────────────────────────────────────
+
+
+async def _first_live_finding(db, job: ScanJob) -> Finding:
+    from sqlalchemy import select
+    return (await db.execute(
+        select(Finding).where(Finding.scan_job_id == job.id, Finding.severity == "critical")
+    )).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_dismiss_needs_triage_scope(client, auth_headers, test_workspace, db_session):
+    repo = await _repo(db_session, test_workspace.id)
+    job = await _scan_with_findings(db_session, repo)
+    f = await _first_live_finding(db_session, job)
+    raw = (await _key(client, auth_headers, test_workspace.id))["key"]  # read + scan
+    resp = await client.post(f"/api/v1/agent/findings/{f.id}/dismiss", headers=_bearer(raw),
+                             json={"kind": "false_positive", "reason": "test fixture, not real"})
+    assert resp.status_code == 403
+    names = {t["name"] for t in (await _rpc(client, raw, "tools/list")).json()["result"]["tools"]}
+    assert "dismiss_finding" not in names and "restore_finding" not in names
+
+
+@pytest.mark.asyncio
+async def test_dismiss_and_restore_over_rest(client, auth_headers, test_workspace, db_session):
+    repo = await _repo(db_session, test_workspace.id)
+    job = await _scan_with_findings(db_session, repo)
+    f = await _first_live_finding(db_session, job)
+    raw = (await _key(client, auth_headers, test_workspace.id, scopes=["read", "triage"]))["key"]
+
+    # A key must say why.
+    resp = await client.post(f"/api/v1/agent/findings/{f.id}/dismiss", headers=_bearer(raw),
+                             json={"kind": "false_positive"})
+    assert resp.status_code == 422
+
+    resp = await client.post(f"/api/v1/agent/findings/{f.id}/dismiss", headers=_bearer(raw),
+                             json={"kind": "false_positive", "reason": "the key is a test fixture"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["finding"]["suppressed"] is True
+    assert "via API key 'ci agent'" in body["finding"]["suppressed_reason"]
+    assert body["scan"]["critical_count"] == 0
+
+    # People see it in the repository's dismissals, and later scans apply it.
+    dismissals = await client.get(
+        f"/api/v1/workspaces/{test_workspace.id}/repos/{repo.id}/dismissals", headers=auth_headers,
+    )
+    assert len(dismissals.json()) == 1
+
+    resp = await client.delete(f"/api/v1/agent/findings/{f.id}/dismiss", headers=_bearer(raw))
+    assert resp.status_code == 200
+    assert resp.json()["finding"]["suppressed"] is False
+    assert resp.json()["scan"]["critical_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_dismiss_over_mcp_and_outside_workspace(client, auth_headers, test_workspace, test_user, db_session):
+    repo = await _repo(db_session, test_workspace.id)
+    job = await _scan_with_findings(db_session, repo)
+    f = await _first_live_finding(db_session, job)
+    raw = (await _key(client, auth_headers, test_workspace.id, scopes=["read", "triage"]))["key"]
+
+    is_err, text = _tool_payload(await _rpc(client, raw, "tools/call", {
+        "name": "dismiss_finding", "arguments": {"finding_id": f.id, "kind": "false_positive", "reason": "short"},
+    }))
+    assert is_err and text.startswith("validation_error")
+
+    is_err, out = _tool_payload(await _rpc(client, raw, "tools/call", {
+        "name": "dismiss_finding",
+        "arguments": {"finding_id": f.id, "kind": "accepted_risk", "reason": "internal-only admin tool"},
+    }))
+    assert not is_err and out["finding"]["suppressed"] is True
+
+    is_err, out = _tool_payload(await _rpc(client, raw, "tools/call", {
+        "name": "restore_finding", "arguments": {"finding_id": f.id},
+    }))
+    assert not is_err and out["finding"]["suppressed"] is False
+
+    # A finding in another workspace is "not found", not "forbidden".
+    other = Workspace(id=new_uuid(), name="Other", slug=f"other-{uuid.uuid4().hex[:6]}")
+    db_session.add(other)
+    db_session.add(WorkspaceMember(id=new_uuid(), workspace_id=other.id, user_id=test_user.id, role="owner"))
+    await db_session.commit()
+    foreign = await _first_live_finding(db_session, await _scan_with_findings(db_session, await _repo(db_session, other.id)))
+    is_err, text = _tool_payload(await _rpc(client, raw, "tools/call", {
+        "name": "restore_finding", "arguments": {"finding_id": foreign.id},
+    }))
+    assert is_err and text.startswith("not_found")
