@@ -27,6 +27,8 @@ import subprocess
 from app.scanners.base import RawFinding, ScannerBase
 from app.scanners.polyglot import SUPPORTED_LANGUAGES, PolyglotSASTScanner
 from app.scanners.polyglot.fallbacks import SecretFallbackScanner
+from app.scanners.python.flows import findings_for_file
+from app.scanners.python.secrets import _TEST_FILENAME
 from app.scanners.python.triage import drop_reason
 
 # Bandit severity/confidence → canonical mapping
@@ -119,6 +121,10 @@ _BASE_EXCLUDES = (
 )
 
 
+# The same directories, as path segments, for the checks run in-process.
+_FLOW_EXCLUDED_SEGMENTS = {"tests", "test", "__tests__", "spec", "migrations", ".git", "__pycache__"}
+
+
 # Source extensions no static analyser here reads, and what to call them.
 # Secrets and dependency scanning cover these languages; static analysis does
 # not, and a report that simply omits them looks like a clean bill of health
@@ -203,11 +209,31 @@ class SASTScanner(ScannerBase):
 
     def scan(self) -> list[RawFinding]:
         findings = self._scan_bandit()
+        findings.extend(self._scan_flows())
         findings.extend(PolyglotSASTScanner(self.repo_path, ignore=self.ignore).scan())
         findings.extend(SecretFallbackScanner(self.repo_path, ignore=self.ignore).scan())
         gap = self._coverage_gap()
         if gap:
             findings.append(gap)
+        return findings
+
+    def _scan_flows(self) -> list[RawFinding]:
+        """SSRF, path traversal and unverified JWTs: see app.scanners.python.flows."""
+        findings: list[RawFinding] = []
+        for path in sorted(self.repo_path.rglob("*.py")):
+            if not path.is_file() or self._is_ignored(path):
+                continue
+            rel = self._relative(path)
+            parts = rel.replace("\\", "/").split("/")
+            if any(seg in _FLOW_EXCLUDED_SEGMENTS for seg in parts[:-1]) or _TEST_FILENAME.search(parts[-1]):
+                continue
+            try:
+                if path.stat().st_size > 1_000_000:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            findings.extend(findings_for_file(self.name, rel, text))
         return findings
 
     def _scan_bandit(self) -> list[RawFinding]:

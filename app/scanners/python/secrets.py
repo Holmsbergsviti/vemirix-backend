@@ -98,6 +98,21 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern, str, int]] = [
         r"^\s*-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"
         r"|-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----.{0,12}?[A-Za-z0-9+/]{40,}"
     ), "critical", SPECIFICITY_STRUCTURAL),
+    ("npm Access Token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"), "critical", SPECIFICITY_NAMED_CREDENTIAL),
+    # postgres://user:pass@host, mysql://, mongodb+srv://, redis://, amqp://...
+    # No keyword sits next to the password; the URL's own structure is the
+    # evidence. The value test below (`_url_password_plausible`) keeps
+    # `postgres://user:password@localhost` and `${DB_PASSWORD}` out.
+    ("Password in connection URL", re.compile(
+        r"\b(?:postgres(?:ql)?|mysql|mariadb|mssql|sqlserver|oracle|mongodb(?:\+srv)?|redis|rediss|amqps?|"
+        r"clickhouse|cockroachdb|snowflake)(?:\+\w+)?://[^\s:/@'\"]+:(?P<pw>[^\s:/@'\"]{8,})@[^\s/'\"]+"
+    ), "high", SPECIFICITY_STRUCTURAL),
+    # Framework signing keys. `SECRET_KEY` (Django, Flask), `SECRET_KEY_BASE`
+    # (Rails), `APP_KEY` (Laravel), `JWT_SECRET`: the generic rule below needs
+    # the keyword right before the `=`, and `SECRET_KEY` puts `_KEY` there.
+    ("Framework secret key", re.compile(
+        r"\b(?:SECRET_KEY(?:_BASE)?|APP_KEY|JWT_SECRET(?:_KEY)?|SESSION_SECRET|NEXTAUTH_SECRET)\b[\"']?\s*[:=]\s*['\"]([^'\"\s]{16,})['\"]"
+    ), "high", SPECIFICITY_KEYWORD_ASSIGNMENT),
     ("Hardcoded JWT", re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"), "medium", SPECIFICITY_STRUCTURAL),
     ("Generic password in assignment", re.compile(
         # Covers `password = "x"` (most languages), `password := "x"` (Go),
@@ -109,6 +124,45 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern, str, int]] = [
         r"[\"'\]]?\s*(?::=|=>|[=:]{1,2})\s*['\"]([^'\"]{8,})['\"]"
     ), "high", SPECIFICITY_KEYWORD_ASSIGNMENT),
 ]
+
+# Config files where values are written without quotes: YAML (Compose,
+# Kubernetes, CI), dotenv, Java properties, INI. Only a name that *ends* in a
+# credential word counts (`POSTGRES_PASSWORD:` yes, `password_min_length:` no).
+_UNQUOTED_CONFIG_SUFFIXES = (".yml", ".yaml", ".properties", ".ini", ".cfg", ".conf")
+_UNQUOTED_ASSIGNMENT = re.compile(
+    r"(?i)^\s*(?:-\s+)?(?:export\s+)?(?P<name>[\w.\-]*(?:password|passwd|secret|token|api_?key|access_?key|secret_?key|private_?key|auth_?key))"
+    r"\s*[:=]\s*(?P<value>[^\s'\"#{}$<>\[\]|&*!][^\s'\"#]*)\s*(?:#.*)?$"
+)
+# Unquoted values are closer to prose than quoted ones; ask for more.
+_UNQUOTED_MIN_ENTROPY = 3.5
+
+
+def _is_unquoted_config(rel: str) -> bool:
+    name = Path(rel).name.lower()
+    return name.endswith(_UNQUOTED_CONFIG_SUFFIXES) or name.startswith(".env")
+
+
+def unquoted_config_value(line: str, rel: str) -> tuple[str, str] | None:
+    """(identifier, value) for `POSTGRES_PASSWORD: n8Jz...` in a config file."""
+    if not _is_unquoted_config(rel):
+        return None
+    m = _UNQUOTED_ASSIGNMENT.match(line)
+    if not m:
+        return None
+    value = m.group("value")
+    # Translations are unquoted YAML too (`password: 8文字以上`).
+    if not value.isascii() or not is_plausible_secret_value(value) or _shannon_entropy(value) < _UNQUOTED_MIN_ENTROPY:
+        return None
+    return m.group("name"), value
+
+
+def _url_password_plausible(value: str) -> bool:
+    """A real password, not `password`, `postgres` or `${DB_PASSWORD}`."""
+    return (
+        "$" not in value and "{" not in value and "%" not in value
+        and not _looks_like_prose(value)
+    )
+
 
 # ── Non-live signals ───────────────────────────────────────────────────────
 
@@ -168,6 +222,14 @@ _TEST_FILENAME = re.compile(
 _TEMPLATE_FILENAME = re.compile(
     r"(?i)(\.example|\.sample|\.template|\.dist|\.default|\.tmpl)"
 )
+
+
+def _is_sequence(value: str) -> bool:
+    """`abcdefghijklmnopqrstuvwxyz0123456789`: typed to fill a slot, not generated."""
+    if len(value) < 16:
+        return False
+    steps = sum(1 for a, b in zip(value, value[1:], strict=False) if ord(b) - ord(a) == 1)
+    return steps / (len(value) - 1) >= 0.8
 
 
 def _low_character_diversity(value: str) -> bool:
@@ -414,6 +476,8 @@ class SecretsScanner(ScannerBase):
             # documented format, which nothing else looks like.
             if specificity == SPECIFICITY_KEYWORD_ASSIGNMENT and not is_plausible_secret_value(value):
                 continue
+            if name == "Password in connection URL" and not _url_password_plausible(value):
+                continue
 
             finding = self._build(
                 title=f"{name} detected",
@@ -436,6 +500,31 @@ class SecretsScanner(ScannerBase):
                     "(e.g. AWS Secrets Manager, HashiCorp Vault)."
                 ),
                 base_confidence="high",
+            )
+            if finding:
+                out.append(finding)
+
+        unquoted = unquoted_config_value(line, rel) if not out else None
+        if unquoted:
+            identifier, value = unquoted
+            finding = self._build(
+                title="Credential in configuration file detected",
+                description=(
+                    f"`{identifier}` is set to a literal value in a configuration file. "
+                    "Anyone with access to the repository can read and use it."
+                ),
+                severity="high",
+                specificity=SPECIFICITY_KEYWORD_ASSIGNMENT,
+                value=value,
+                identifier=identifier,
+                line=line,
+                lineno=lineno,
+                rel=rel,
+                remediation=(
+                    "Remove the value and rotate it. Read it from the environment "
+                    "(`${VAR}` in Compose) or a secrets manager instead."
+                ),
+                base_confidence="medium",
             )
             if finding:
                 out.append(finding)
@@ -490,7 +579,7 @@ class SecretsScanner(ScannerBase):
         # documentation is proof, not a signal: the value is public, grants
         # nothing, and appears in thousands of tutorials. It is suppressed on
         # its own, unlike the weaker signals below which need corroboration.
-        if value in _DOCUMENTED_EXAMPLES:
+        if value in _DOCUMENTED_EXAMPLES or _is_sequence(value):
             return None
 
         signals = _non_live_signals(value, identifier, rel)
