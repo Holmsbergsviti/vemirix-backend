@@ -24,21 +24,38 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 14.10.2026 against `evals/corpus` and `evals/history` (19 cases, 102
+Recorded 29.10.2026 against `evals/corpus` and `evals/history` (19 cases, 102
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
 | **Precision** | **100%** | |
-| **Recall** | **93.1%** | 95 of 102 real issues found. |
-| F1 | 96.5% | |
+| **Recall** | **100%** | 102 of 102 real issues found. |
+| F1 | 100% | |
 | Reports per issue | 1.00 | |
-| True positives | 95 | |
-| False negatives | 7 | |
+| True positives | 102 | |
+| False negatives | 0 | |
 | False positives | 0 | |
 | Duplicates | 0 | |
 
-The new case is `sast_node_api`, a Fastify + Prisma API shaped like Botsmith,
+The rise is the seven misses that had been the work list since 13.10.2026:
+
+- `sast_web`: SSRF, path traversal and an unverified JWT, now reported by
+  `app/scanners/python/flows.py`, an `ast` pass beside Bandit that follows
+  request input through assignments inside a function (rules `VX-PY-SSRF`,
+  `VX-PY-PATH`, `VX-PY-JWT`).
+- `secrets_infra`: an unquoted Compose password, a Django `SECRET_KEY`, a
+  password in a `postgresql://` URL and an npm token, now covered by four new
+  secrets rules.
+
+The corpus cases were written before these rules, unlike the `sast_<lang>`
+ones, so this is a real recall gain, but 100% is still a corpus of 102
+issues, not a claim about the world. The outside check, 13 real repositories
+before and after, is in `docs/scanning.md` under *Python request-flow checks*.
+
+The baseline before it (14.10.2026) read 100% precision and 93.1% recall.
+
+The case added on 14.10.2026 is `sast_node_api`, a Fastify + Prisma API shaped like Botsmith,
 whose owner checked a Vemirix report by hand. Before the fix it scored 3 false
 positives and 1 miss out of 3 issues: both Telegram calls reported as SSRF
 (the host is fixed; the token only reaches the path), Prisma's `$queryRaw`

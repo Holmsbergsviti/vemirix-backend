@@ -54,7 +54,7 @@ live — see below.
 
 | | Secrets | Dependencies | Static analysis |
 |---|---|---|---|
-| Python | yes | PyPI | yes (Bandit) |
+| Python | yes | PyPI | yes (Bandit + Vemirix request-flow checks) |
 | JavaScript / TypeScript | yes | npm | yes (Vemirix rules) |
 | Go | yes | Go modules | yes (Vemirix rules) |
 | Ruby (incl. ERB) | yes | RubyGems | yes (Vemirix rules) |
@@ -523,6 +523,47 @@ their flows either stay in one file or go through dispatch tables this does
 not read.
 
 Scanning takes about 1.7x as long: WordPress core 11s before, 19s after.
+
+## Python request-flow checks
+
+Bandit has no rule for SSRF, path traversal or an unverified JWT, because each
+is a call that is fine with the service's own values and wrong with the
+customer's. `app/scanners/python/flows.py` reads each Python file with `ast`
+and follows request input through assignments inside a function.
+
+| Rule | Reports | Stays quiet for |
+|---|---|---|
+| `VX-PY-SSRF` (high) | `requests` / `httpx` / `urllib3` / `aiohttp` calls and `urlopen` whose URL comes from the request | a written `https://host/` prefix, or the service's own base URL followed by `/`; a function that checks the host (`hostname`, `netloc`, an allow-list) |
+| `VX-PY-PATH` (high) | `open`, `send_file`, `FileResponse`, `os.remove`, `shutil.*` with a path from the request | `basename`, `secure_filename`, the project's own `*safe*` / `*valid*` / `*sanitiz*` helpers, `send_from_directory`, a function that checks containment (`resolve`, `is_relative_to`, `commonpath`) |
+| `VX-PY-JWT` (critical) | `jwt.decode` with `verify_signature: False`, `verify=False` or the `none` algorithm | a module that also verifies tokens (decoding unverified to read the issuer first is the correct two-step) |
+
+Request input means Flask/Werkzeug, Starlette and Django request attributes
+(`request.args`, `request.json`, `request.query_params`, `request.GET`...)
+and the plain parameters of a route function (`@app.get`, `@router.post`...):
+unannotated, `str`, URL types, or `Query()` / `Path()` / `Form()` defaults.
+`Depends(...)` and typed objects are the service's own. Flow across functions
+is not followed; the AI triage agent's candidates still cover that.
+
+Checked on 13 real repositories (Flask, Saleor, NetBox, MLflow, Superset,
+Zulip, Netflix Dispatch, the FastAPI full-stack template, Juice Shop, Mastodon,
+Sentry self-hosted, awesome-compose and the deliberately vulnerable PyGoat):
+the only reports are PyGoat's SSRF lab and file-read lab, both real. The
+first version also reported Saleor's unverified peek before its verified
+decode and two MLflow handlers behind `validate_path_is_safe`; the module-wide
+verify check and the validator rule are what removed them.
+
+The four secrets rules added with it:
+
+| Rule | Catches | Stays quiet for |
+|---|---|---|
+| npm Access Token | `npm_` + 36 characters | |
+| Password in connection URL | `postgresql://user:pw@host`, MySQL, MongoDB, Redis, AMQP, MSSQL... | letters-only passwords (`password`, `postgres`), `${VAR}`, `%s` |
+| Framework secret key | `SECRET_KEY`, `SECRET_KEY_BASE`, `APP_KEY`, `JWT_SECRET`... = a quoted literal | `os.environ[...]`, an alphabet run |
+| Credential in configuration file | unquoted `NAME_PASSWORD: value` in YAML, dotenv, properties, INI | `${VAR}`, names that only contain the word (`password_min_length`), low-entropy values, non-ASCII text (translations) |
+
+Across the same 13 repositories they add two findings outside PyGoat, both
+MLflow test Compose files with a connection-URL password, reported as low
+because of the `tests/` path.
 
 ## Static analysis checks we disable
 

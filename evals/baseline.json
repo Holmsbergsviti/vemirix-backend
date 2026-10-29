@@ -1,14 +1,14 @@
 {
   "summary": {
-    "true_positives": 95,
-    "false_negatives": 7,
+    "true_positives": 102,
+    "false_negatives": 0,
     "false_positives": 0,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 95,
+    "reported_total": 102,
     "precision": 1.0,
-    "recall": 0.9314,
-    "f1": 0.9645,
+    "recall": 1.0,
+    "f1": 1.0,
     "reports_per_issue": 1.0,
     "severity_mismatches": [
       {
@@ -156,35 +156,10 @@
     },
     {
       "case": "sast_web",
-      "reported_total": 4,
+      "reported_total": 7,
       "expected_total": 7,
-      "true_positives": 4,
-      "false_negatives": [
-        {
-          "id": "ssrf-preview",
-          "file": "app/views.py",
-          "line": 39,
-          "category": "sast",
-          "severity": "high",
-          "note": "Server-side request forgery: fetches any customer-supplied URL from inside the VPC, including cloud metadata endpoints. No Bandit rule exists for it."
-        },
-        {
-          "id": "path-traversal-download",
-          "file": "app/views.py",
-          "line": 45,
-          "category": "sast",
-          "severity": "high",
-          "note": "os.path.join with a customer-supplied name: ../../etc/passwd, or an absolute path that discards UPLOAD_DIR entirely. No Bandit rule exists for it."
-        },
-        {
-          "id": "jwt-signature-not-verified",
-          "file": "app/views.py",
-          "line": 50,
-          "category": "sast",
-          "severity": "critical",
-          "note": "JWT decoded with verify_signature disabled, then trusted for identity. Anyone can mint a token for any user. No Bandit rule exists for it."
-        }
-      ],
+      "true_positives": 7,
+      "false_negatives": [],
       "false_positives": [],
       "duplicates": [],
       "unlabelled": []
@@ -201,43 +176,10 @@
     },
     {
       "case": "secrets_infra",
-      "reported_total": 2,
+      "reported_total": 6,
       "expected_total": 6,
-      "true_positives": 2,
-      "false_negatives": [
-        {
-          "id": "compose-postgres-password",
-          "file": "docker-compose.prod.yml",
-          "line": 6,
-          "category": "secrets",
-          "severity": "high",
-          "note": "Production database password as a plain YAML value. Compose files are the most common place a database password is committed, and YAML values are usually unquoted."
-        },
-        {
-          "id": "django-secret-key",
-          "file": "config/settings.py",
-          "line": 4,
-          "category": "secrets",
-          "severity": "high",
-          "note": "Django SECRET_KEY. Whoever has it can forge session cookies and password-reset tokens. The django-insecure- prefix is what startproject generates; it does not make a committed key any less live."
-        },
-        {
-          "id": "postgres-url-password",
-          "file": "app/db.py",
-          "line": 4,
-          "category": "secrets",
-          "severity": "high",
-          "note": "Password embedded in a postgresql:// connection URL. No keyword sits next to it, so only the URL's own structure gives it away."
-        },
-        {
-          "id": "npm-auth-token",
-          "file": ".npmrc",
-          "line": 2,
-          "category": "secrets",
-          "severity": "critical",
-          "note": "npm automation token (npm_ prefix) in .npmrc. Publishes packages as the org: a supply-chain compromise, not just a data leak."
-        }
-      ],
+      "true_positives": 6,
+      "false_negatives": [],
       "false_positives": [],
       "duplicates": [],
       "unlabelled": []
