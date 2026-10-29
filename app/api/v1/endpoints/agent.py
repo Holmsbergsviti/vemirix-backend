@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query
 from fastapi.responses import RedirectResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.agent_deps import AgentDep
 from app.api.deps import DBDep
@@ -24,6 +24,7 @@ from app.services import agent_service as svc
 from app.services.agent_service import (
     MAX_PAGE,
     MAX_WAIT_SECONDS,
+    AgentFindingChange,
     AgentFindingDetail,
     AgentFindingPage,
     AgentRepo,
@@ -43,6 +44,14 @@ class AgentStartScanRequest(BaseModel):
     branch: str | None = None
     # pr mode only: the branch to diff against (default: the default branch).
     base_ref: str | None = None
+
+
+class AgentDismissRequest(BaseModel):
+    # "false_positive": the scanner is wrong. "accepted_risk": it is right, and
+    # the team has decided to live with it.
+    kind: str = Field(pattern="^(false_positive|accepted_risk)$")
+    # Required for a key: the only record of why the finding stopped counting.
+    reason: str = Field(min_length=10, max_length=2000)
 
 
 @router.get("/whoami", response_model=AgentWhoAmI)
@@ -117,6 +126,21 @@ async def agent_list_findings(
 @router.get("/findings/{finding_id}", response_model=AgentFindingDetail)
 async def agent_get_finding(finding_id: str, p: AgentDep, db: DBDep):
     return await svc.get_finding(db, p, finding_id)
+
+
+@router.post("/findings/{finding_id}/dismiss", response_model=AgentFindingChange)
+async def agent_dismiss_finding(finding_id: str, body: AgentDismissRequest, p: AgentDep, db: DBDep):
+    """
+    Dismiss a finding. Needs the `triage` scope. It leaves the score now, and
+    matching findings are dismissed in later scans of the repository.
+    """
+    return await svc.dismiss_finding(db, p, finding_id, body.kind, body.reason)
+
+
+@router.delete("/findings/{finding_id}/dismiss", response_model=AgentFindingChange)
+async def agent_restore_finding(finding_id: str, p: AgentDep, db: DBDep):
+    """Count a dismissed finding again. Needs the `triage` scope."""
+    return await svc.restore_finding(db, p, finding_id)
 
 
 @router.get("/scans/{scan_id}/report")

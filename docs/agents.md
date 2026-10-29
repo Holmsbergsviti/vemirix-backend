@@ -31,6 +31,7 @@ The response carries `key` (`vmx_...`). It is shown **once**; only a hash is sto
 |---|---|
 | `read` | list repositories, scans, findings, summaries, PDF reports |
 | `scan` | start and cancel scans |
+| `triage` | dismiss findings (false positive / accepted risk) and restore them |
 
 Rules a key always follows:
 
@@ -100,8 +101,17 @@ the standard-library bridge in `scripts/mcp_stdio_bridge.py`:
 | `get_scan_summary` | read | Counts by category, ten worst findings, AI summary + fix plan |
 | `list_findings` | read | Severity-sorted, filterable (`min_severity`, `category`, `file_path`), paginated |
 | `get_finding` | read | One finding in full: evidence, remediation, CVE, AI triage verdict |
+| `dismiss_finding` | triage | Dismiss as `false_positive` or `accepted_risk`, with a `reason` (≥10 chars); carries to later scans |
+| `restore_finding` | triage | Count a dismissed finding again, whoever dismissed it |
 
 `tools/list` only offers the tools the key's scopes allow.
+
+A dismissal works exactly like one made in the app: the finding leaves the
+score, and the same finding (category, title, file) is dismissed in later scans
+of the repository. Its shown reason reads "Dismissed as a false positive by
+<person> via API key '<name>': <reason>", so people can review what an agent
+dismissed (Repository → Dismissals) and undo it. Give a key `triage` only if
+you want the agent to make that call.
 
 Example prompt once connected:
 
@@ -138,6 +148,8 @@ All under `/api/v1/agent`, all with the API key.
 | GET | `/scans/{id}/summary` | read | |
 | GET | `/scans/{id}/findings` | read | `min_severity`, `category`, `file_path`, `include_suppressed`, `detail`, `limit` (≤100), `offset` |
 | GET | `/findings/{id}` | read | |
+| POST | `/findings/{id}/dismiss` | triage | `{ "kind": "false_positive" \| "accepted_risk", "reason": "..." }` (reason ≥10 chars); returns the finding and the rescored scan |
+| DELETE | `/findings/{id}/dismiss` | triage | restore |
 | GET | `/scans/{id}/report` | read | PDF |
 
 Every scan in a response has `done` (true once succeeded, failed or cancelled)

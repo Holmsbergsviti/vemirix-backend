@@ -31,7 +31,7 @@ from app.models.api_key import ApiKeyScope
 from app.models.finding import Finding
 from app.models.repo import Repo
 from app.models.scan_job import ScanJob, ScanStatus
-from app.services import scan_service
+from app.services import scan_service, suppression_service
 from app.services.api_key_service import AgentPrincipal
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
@@ -153,6 +153,13 @@ class AgentFindingPage(BaseModel):
     next_offset: int | None
 
 
+class AgentFindingChange(BaseModel):
+    """A finding after a dismiss or restore, and its scan rescored."""
+
+    finding: AgentFindingDetail
+    scan: AgentScan
+
+
 class AgentScanSummary(BaseModel):
     scan: AgentScan
     # Count of non-suppressed findings by category.
@@ -253,6 +260,17 @@ async def _load_scan(db: AsyncSession, p: AgentPrincipal, scan_id: str) -> ScanJ
     if not job or job.repo is None or job.repo.workspace_id != p.workspace_id:
         raise NotFoundError("Scan not found.")
     return job
+
+
+async def _load_finding(db: AsyncSession, p: AgentPrincipal, finding_id: str) -> Finding:
+    f = await db.scalar(
+        select(Finding).where(Finding.id == finding_id).options(
+            selectinload(Finding.scan_job).selectinload(ScanJob.repo)
+        )
+    )
+    if not f or f.scan_job.repo is None or f.scan_job.repo.workspace_id != p.workspace_id:
+        raise NotFoundError("Finding not found.")
+    return f
 
 
 # ── Operations ─────────────────────────────────────────────────────────────
@@ -403,14 +421,40 @@ async def list_findings(
 
 async def get_finding(db: AsyncSession, p: AgentPrincipal, finding_id: str) -> AgentFindingDetail:
     p.require(ApiKeyScope.READ)
-    f = await db.scalar(
-        select(Finding).where(Finding.id == finding_id).options(
-            selectinload(Finding.scan_job).selectinload(ScanJob.repo)
-        )
+    return finding_detail_out(await _load_finding(db, p, finding_id))
+
+
+async def dismiss_finding(
+    db: AsyncSession, p: AgentPrincipal, finding_id: str, kind: str, reason: str | None = None,
+) -> AgentFindingChange:
+    """
+    Dismiss a finding as a false positive or an accepted risk. Same effect as a
+    person dismissing it in the app: it leaves the score, and matching findings
+    in later scans of the repository are dismissed too. The shown reason names
+    the key, so people can tell an agent's dismissals from their own.
+    """
+    p.require(ApiKeyScope.TRIAGE)
+    kind = (kind or "").strip().lower()
+    if kind not in suppression_service.KINDS:
+        raise ValidationError(f"kind must be one of: {', '.join(suppression_service.KINDS)}.")
+    reason = (reason or "").strip() or None
+    if reason is None or len(reason) < 10:
+        # People may dismiss without a reason; an agent may not. Its reason is
+        # the only record of why a finding stopped counting.
+        raise ValidationError("Give a reason (at least 10 characters) saying why.")
+    f = await _load_finding(db, p, finding_id)
+    job, finding = await suppression_service.suppress(
+        db, f.scan_job_id, f.id, p.user, kind, reason[:2000], via=f"API key '{p.key.name}'",
     )
-    if not f or f.scan_job.repo.workspace_id != p.workspace_id:
-        raise NotFoundError("Finding not found.")
-    return finding_detail_out(f)
+    return AgentFindingChange(finding=finding_detail_out(finding), scan=scan_out(job))
+
+
+async def restore_finding(db: AsyncSession, p: AgentPrincipal, finding_id: str) -> AgentFindingChange:
+    """Count a dismissed finding again, whoever dismissed it (a person, AI triage, a key)."""
+    p.require(ApiKeyScope.TRIAGE)
+    f = await _load_finding(db, p, finding_id)
+    job, finding = await suppression_service.restore(db, f.scan_job_id, f.id, p.user)
+    return AgentFindingChange(finding=finding_detail_out(finding), scan=scan_out(job))
 
 
 async def scan_summary(db: AsyncSession, p: AgentPrincipal, scan_id: str) -> AgentScanSummary:
