@@ -29,7 +29,7 @@ from app.scanners.polyglot import SUPPORTED_LANGUAGES, PolyglotSASTScanner
 from app.scanners.polyglot.fallbacks import SecretFallbackScanner
 from app.scanners.python.flows import findings_for_file
 from app.scanners.python.secrets import _TEST_FILENAME
-from app.scanners.python.triage import drop_reason
+from app.scanners.python.triage import drop_reason, hashes_password
 
 # Bandit severity/confidence → canonical mapping
 _SEV_MAP = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
@@ -147,6 +147,33 @@ def _analysed_languages() -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
+_PASSWORD_HASH_WHY = (
+    "Passwords are hashed with MD5 or SHA-1: one fast pass with no salt and no work "
+    "factor. Anyone who reads the users table (a SQL injection, a backup, a log) "
+    "recovers most passwords in seconds from precomputed tables or a GPU, and equal "
+    "passwords share a hash."
+)
+_PASSWORD_HASH_FIX = (
+    "CWE-916. Use a password hashing function with a salt and a work factor: "
+    "werkzeug.security.generate_password_hash / check_password_hash, argon2-cffi, "
+    "bcrypt or hashlib.scrypt. Rehash each user's password at their next login."
+)
+
+
+def _without_bandit_overlap(flows: list[RawFinding], bandit: list[RawFinding]) -> list[RawFinding]:
+    """
+    Drop a VX-PY-SQL finding Bandit's B608 already reports. B608 sees a whole
+    statement written in one string (`f"SELECT ... {x}"`); the flow rule adds the
+    query assembled in pieces, which B608 cannot recognise as SQL.
+    """
+    b608 = {(f.file_path, f.line_start) for f in bandit if (f.extra or {}).get("test_id") == "B608"}
+    return [
+        f for f in flows
+        if (f.extra or {}).get("test_id") != "VX-PY-SQL"
+        or not any((f.file_path, (f.line_start or 0) + d) in b608 for d in range(-2, 3))
+    ]
+
+
 class SASTScanner(ScannerBase):
     name = "sast"
 
@@ -209,7 +236,7 @@ class SASTScanner(ScannerBase):
 
     def scan(self) -> list[RawFinding]:
         findings = self._scan_bandit()
-        findings.extend(self._scan_flows())
+        findings.extend(_without_bandit_overlap(self._scan_flows(), findings))
         findings.extend(PolyglotSASTScanner(self.repo_path, ignore=self.ignore).scan())
         findings.extend(SecretFallbackScanner(self.repo_path, ignore=self.ignore).scan())
         gap = self._coverage_gap()
@@ -291,6 +318,12 @@ class SASTScanner(ScannerBase):
             remediation = issue.get("more_info", "")
             if cwe:
                 remediation = f"CWE-{cwe.get('id', '')}. {remediation} See: {cwe.get('link', '')}"
+
+            if hashes_password(test_id, file_path, line):
+                severity, confidence = "high", "high"
+                test_name = "Weak password hashing: fast unsalted hash"
+                text = _PASSWORD_HASH_WHY
+                remediation = _PASSWORD_HASH_FIX
 
             findings.append(RawFinding(
                 scanner=self.name,

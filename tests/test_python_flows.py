@@ -146,6 +146,167 @@ def test_verified_jwt_and_bytes_decode_are_fine():
     assert kinds("def f(t):\n    return jwt.decode(t, verify=False)\n") == [("jwt_unverified", 2)]
 
 
+# ── Helpers in the same file (toolshed report, Dec 2026) ───────────────────
+
+
+def test_ssrf_through_a_helper_that_only_checks_the_scheme():
+    code = (
+        "import requests\n"
+        "from urllib.parse import urlparse\n"
+        "def fetch_image(url):\n"
+        "    parsed = urlparse(url)\n"
+        "    if parsed.scheme not in ('http', 'https') or not parsed.netloc:\n"
+        "        raise ValueError('bad')\n"
+        "    return requests.get(url, timeout=5).content\n"
+        "@bp.route('/items/new', methods=('POST',))\n"
+        "def create():\n"
+        "    return fetch_image(request.form['image_url'].strip())\n"
+    )
+    assert kinds(code) == [("ssrf", 7)]
+
+
+def test_helper_called_with_own_values_or_checking_the_host_is_quiet():
+    helper = (
+        "def fetch(url):\n"
+        "    {check}\n"
+        "    return requests.get(url).content\n"
+        "@bp.route('/x', methods=('POST',))\n"
+        "def create():\n"
+        "    return fetch({arg})\n"
+    )
+    assert kinds(helper.format(check="pass", arg="settings.LOGO_URL")) == []
+    assert kinds(helper.format(
+        check="assert urlparse(url).hostname in ALLOWED_HOSTS", arg="request.form['u']",
+    )) == []
+
+
+def test_int_route_parameter_is_not_input():
+    code = (
+        "@bp.route('/items/<int:item_id>/image')\n"
+        "def image(item_id):\n"
+        "    item = get_item(item_id)\n"
+        "    return send_file(upload_path('images', item['image_file']))\n"
+        "@bp.route('/files/<name>')\n"
+        "def raw(name):\n"
+        "    return send_file(os.path.join(DIR, name))\n"
+    )
+    assert kinds(code) == [("path_traversal", 7)]
+
+
+# ── SQL assembled in pieces ─────────────────────────────────────────────────
+
+
+def test_sql_fragment_joined_into_query_reports_where_input_goes_in():
+    code = (
+        "def index():\n"
+        "    q = request.args.get('q', '').strip()\n"
+        "    clauses, params = [], []\n"
+        "    if q:\n"
+        "        clauses.append(f\"(name LIKE '%{q}%')\")\n"
+        "    sql = 'SELECT * FROM items'\n"
+        "    if clauses:\n"
+        "        sql += ' WHERE ' + ' AND '.join(clauses)\n"
+        "    return get_db().execute(sql, params).fetchall()\n"
+    )
+    assert kinds(code) == [("sql", 5)]
+
+
+@pytest.mark.parametrize("line", [
+    "db.execute('SELECT * FROM t WHERE name = ' + name)",
+    "db.execute('SELECT * FROM t WHERE name = \\'%s\\'' % name)",
+    "db.execute('SELECT * FROM t WHERE name = {}'.format(name))",
+    "cur.executescript(f'DELETE FROM t WHERE name = {name}')",
+])
+def test_sql_built_from_input_in_one_call(line):
+    code = f"def f():\n    name = request.args['n']\n    {line}\n"
+    assert kinds(code) == [("sql", 3)]
+
+
+@pytest.mark.parametrize("body", [
+    # bound parameters
+    "db.execute('SELECT * FROM t WHERE name LIKE ?', (f'%{q}%',))",
+    # placeholders, one per value
+    "marks = ','.join('?' for _ in q)\n    db.execute(f'SELECT * FROM t WHERE id IN ({marks})', q)",
+    "db.execute(f\"SELECT * FROM t WHERE id IN ({','.join(['?'] * len(q))})\", q)",
+    # an allow-listed column name
+    "if q not in COLUMNS:\n        abort(400)\n    db.execute(f'SELECT * FROM t ORDER BY {q}')",
+    # a number
+    "db.execute(f'SELECT * FROM t LIMIT {int(q)}')",
+    # SQLAlchemy expression: the ORM binds it
+    "stmt = select(T).where(T.name == q)\n    session.execute(stmt)",
+])
+def test_parameterised_or_checked_sql_is_quiet(body):
+    code = f"def f():\n    q = request.args['q']\n    {body}\n"
+    assert kinds(code) == []
+
+
+def test_sql_built_in_a_helper_from_route_input():
+    code = (
+        "def search(term):\n"
+        "    return db.execute(f\"SELECT * FROM t WHERE name = '{term}'\").fetchall()\n"
+        "@app.get('/s')\n"
+        "def s():\n"
+        "    return search(request.args['q'])\n"
+    )
+    assert kinds(code) == [("sql", 2)]
+
+
+# ── IDOR ───────────────────────────────────────────────────────────────────
+
+_BOOKINGS = (
+    "@bp.route('/bookings')\n"                                              # 1
+    "@login_required\n"
+    "def mine():\n"
+    "    return render_template('l.html', rows=db.execute('SELECT * FROM b WHERE renter_id = ?', (g.user['id'],)))\n"
+    "@bp.route('/bookings/<int:booking_id>')\n"                             # 5
+    "@login_required\n"
+    "def detail(booking_id):\n"
+    "    booking = db.execute('SELECT * FROM b WHERE id = ?', (booking_id,)).fetchone()\n"
+    "    if booking is None:\n"
+    "        abort(404)\n"                                                  # 10
+    "    can_cancel = booking['renter_id'] == g.user['id']\n"
+    "    return render_template('d.html', booking=booking, can_cancel=can_cancel)\n"
+)
+
+
+def test_record_by_url_id_without_owner_check():
+    assert kinds(_BOOKINGS) == [("idor", 8)]
+
+
+@pytest.mark.parametrize("fix", [
+    "    if booking['renter_id'] != g.user['id']:\n        abort(404)\n",
+    "    check_booking_access(booking)\n",
+])
+def test_owner_check_clears_idor(fix):
+    code = _BOOKINGS.replace("    can_cancel", fix + "    can_cancel")
+    assert kinds(code) == []
+
+
+def test_idor_needs_login_and_a_sibling_that_checks():
+    public = _BOOKINGS.replace("@login_required\ndef detail", "def detail")
+    assert kinds(public) == []
+    alone = _BOOKINGS.split("@bp.route('/bookings/<int")[0].replace("g.user['id']", "1")
+    alone += "@bp.route('/b/<int:booking_id>')\n" + _BOOKINGS.split("'/bookings/<int:booking_id>')\n")[1]
+    assert kinds(alone) == []
+    admin = _BOOKINGS.replace("@login_required\ndef detail", "@admin_required\ndef detail")
+    assert kinds(admin) == []
+
+
+def test_fastapi_idor_and_scoped_lookup():
+    code = (
+        "@router.get('/docs')\n"
+        "def docs(user: User = Depends(get_current_user)):\n"
+        "    return db.query(Doc).filter_by(owner_id=user.id).all()\n"
+        "@router.get('/docs/{doc_id}')\n"
+        "def doc(doc_id: int, user: User = Depends(get_current_user)):\n"
+        "    d = db.get(Doc, doc_id)\n"
+        "    return d\n"
+    )
+    assert kinds(code) == [("idor", 6)]
+    scoped = code.replace("d = db.get(Doc, doc_id)", "d = db.query(Doc).filter_by(id=doc_id, owner_id=user.id).first()")
+    assert kinds(scoped) == []
+
+
 def test_syntax_error_is_skipped():
     assert kinds("def f(:\n") == []
 
@@ -207,3 +368,41 @@ def test_unquoted_rule_is_only_for_config_files(tmp_path):
     assert "Credential in configuration file detected" in _scan(
         tmp_path, ".env.production", "STRIPE_API_KEY=Zq8nK2mX7pL4vR9tW3yB6cF1\n",
     )
+
+
+# ── Bandit post-processing ─────────────────────────────────────────────────
+
+
+def _bandit_available() -> bool:
+    import shutil
+    return shutil.which("bandit") is not None
+
+
+@pytest.mark.skipif(not _bandit_available(), reason="bandit not on PATH")
+def test_md5_password_is_reported_as_weak_password_hashing(tmp_path):
+    from app.scanners.python.sast import SASTScanner
+
+    (tmp_path / "auth.py").write_text(
+        "import hashlib\n"
+        "def hash_password(password):\n"
+        "    return hashlib.md5(password.encode()).hexdigest()\n"
+        "def cache_key(body):\n"
+        "    return hashlib.md5(body).hexdigest()\n"
+    )
+    found = {f.line_start: f for f in SASTScanner(tmp_path).scan() if f.extra.get("test_id") == "B324"}
+    assert found[3].title.startswith("Weak password hashing")
+    assert found[3].remediation.startswith("CWE-916")
+    assert not found[5].title.startswith("Weak password hashing")
+
+
+@pytest.mark.skipif(not _bandit_available(), reason="bandit not on PATH")
+def test_sql_already_reported_by_b608_is_not_repeated(tmp_path):
+    from app.scanners.python.sast import SASTScanner
+
+    (tmp_path / "views.py").write_text(
+        "def f():\n"
+        "    name = request.args['n']\n"
+        "    return db.execute(f\"SELECT * FROM users WHERE name = '{name}'\")\n"
+    )
+    ids = [f.extra.get("test_id") for f in SASTScanner(tmp_path).scan()]
+    assert ids.count("B608") == 1 and "VX-PY-SQL" not in ids
