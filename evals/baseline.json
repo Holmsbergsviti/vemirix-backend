@@ -1,11 +1,11 @@
 {
   "summary": {
-    "true_positives": 102,
+    "true_positives": 107,
     "false_negatives": 0,
     "false_positives": 0,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 102,
+    "reported_total": 107,
     "precision": 1.0,
     "recall": 1.0,
     "f1": 1.0,
@@ -69,6 +69,16 @@
       "reported_total": 9,
       "expected_total": 9,
       "true_positives": 9,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_flask_rentals",
+      "reported_total": 5,
+      "expected_total": 5,
+      "true_positives": 5,
       "false_negatives": [],
       "false_positives": [],
       "duplicates": [],

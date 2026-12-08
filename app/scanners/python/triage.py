@@ -204,3 +204,29 @@ def drop_reason(test_id: str, file_path: str, line: int | None) -> str | None:
     if test_id == "B311":
         return _random_reason(tree, lines, line)
     return _xml_reason(tree, line)
+
+
+# ── Weak password hashing ───────────────────────────────────────────────────
+
+_WEAK_HASH_TESTS = frozenset({"B303", "B324"})
+_PASSWORD_WORDS = frozenset({"password", "passwd", "pwd", "passphrase", "pw"})
+
+
+def hashes_password(test_id: str, file_path: str, line: int | None) -> bool:
+    """
+    True when a weak-hash finding (MD5/SHA-1) hashes a password: the statement
+    or the function around it names one. Bandit reports it as a generic weak
+    hash (CWE-327); for a password the issue is CWE-916, a fast unsalted hash
+    that a leaked table gives up in seconds.
+    """
+    if not line or test_id not in _WEAK_HASH_TESTS:
+        return False
+    parsed = _parse(file_path)
+    if parsed is None:
+        return False
+    tree, lines = parsed
+    stmt, scopes = _enclosing(tree, line)
+    if stmt is None:
+        return False
+    names = [getattr(s, "name", "") for s in scopes]
+    return bool(_PASSWORD_WORDS & _words(" ".join([_header(stmt, lines), *names])))

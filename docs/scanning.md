@@ -535,14 +535,29 @@ and follows request input through assignments inside a function.
 |---|---|---|
 | `VX-PY-SSRF` (high) | `requests` / `httpx` / `urllib3` / `aiohttp` calls and `urlopen` whose URL comes from the request | a written `https://host/` prefix, or the service's own base URL followed by `/`; a function that checks the host (`hostname`, `netloc`, an allow-list) |
 | `VX-PY-PATH` (high) | `open`, `send_file`, `FileResponse`, `os.remove`, `shutil.*` with a path from the request | `basename`, `secure_filename`, the project's own `*safe*` / `*valid*` / `*sanitiz*` helpers, `send_from_directory`, a function that checks containment (`resolve`, `is_relative_to`, `commonpath`) |
+| `VX-PY-SQL` (high) | request input spliced into query text (f-string, `+`, `%`, `.format`, `.join`), in one call or in pieces (`clauses.append(f"...{q}...")`, then `" AND ".join`), that reaches `execute` / `executemany` / `executescript` / `raw`. Reported where the input goes in | bound parameters, `",".join("?" for _ in ids)` placeholders, a value checked with `in` / `not in` / `isidentifier()` / `re.fullmatch` first (sort columns), `int(...)`, SQLAlchemy expressions; a statement Bandit's B608 already reports |
+| `VX-PY-IDOR` (high) | a logged-in route (`@login_required`, `Depends(get_current_user)`...) that loads a record by an ID from its URL and returns it with no ownership check, in a file where another logged-in route does check | routes without login (public data), admin/staff/permission decorators, a lookup scoped to the user, `if ... user ...: abort/raise/return`, a call to the project's own `check_*` / `can_*` / `*permission*` / `*owner*` helper |
 | `VX-PY-JWT` (critical) | `jwt.decode` with `verify_signature: False`, `verify=False` or the `none` algorithm | a module that also verifies tokens (decoding unverified to read the issuer first is the correct two-step) |
 
 Request input means Flask/Werkzeug, Starlette and Django request attributes
 (`request.args`, `request.json`, `request.query_params`, `request.GET`...)
 and the plain parameters of a route function (`@app.get`, `@router.post`...):
 unannotated, `str`, URL types, or `Query()` / `Path()` / `Form()` defaults.
-`Depends(...)` and typed objects are the service's own. Flow across functions
-is not followed; the AI triage agent's candidates still cover that.
+`Depends(...)` and typed objects are the service's own, and so are Flask
+route parameters with an `int`, `float` or `uuid` converter. Flow into a
+helper defined in the same file is followed one level deep (a route passing
+`request.form["image_url"]` to `fetch_image(url)` reports the fetch inside
+it); flow across files is not, and the AI triage agent's candidates still
+cover that. A host check means an allow-list, an IP check or a compared
+`hostname` / `netloc`: `if not parsed.netloc` only checks that a host exists.
+
+Bandit's B303/B324 (MD5, SHA-1) inside a function or statement that names a
+password is relabelled *Weak password hashing* (high, CWE-916) with a
+password-hashing fix, instead of the generic weak-hash text.
+
+Added 08.12.2026 after the toolshed report (3 of 6 known issues missed). On
+the same 13 repositories the new rules add one finding, PyGoat's SQL
+injection lab (real); `VX-PY-IDOR` reports nothing on them.
 
 Checked on 13 real repositories (Flask, Saleor, NetBox, MLflow, Superset,
 Zulip, Netflix Dispatch, the FastAPI full-stack template, Juice Shop, Mastodon,

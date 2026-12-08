@@ -24,19 +24,34 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 29.10.2026 against `evals/corpus` and `evals/history` (19 cases, 102
+Recorded 08.12.2026 against `evals/corpus` and `evals/history` (20 cases, 107
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
 | **Precision** | **100%** | |
-| **Recall** | **100%** | 102 of 102 real issues found. |
+| **Recall** | **100%** | 107 of 107 real issues found. |
 | F1 | 100% | |
 | Reports per issue | 1.00 | |
-| True positives | 102 | |
+| True positives | 107 | |
 | False negatives | 0 | |
 | False positives | 0 | |
 | Duplicates | 0 | |
+
+The case added on 08.12.2026 is `sast_flask_rentals`, a Flask rental app
+shaped like the "toolshed" repository whose owner checked a Vemirix report
+against six known vulnerabilities. Before the fix it scored 1 of 5 found and
+1 false positive: the SQL injection was missed (the query is assembled from an
+f-string fragment, so Bandit's B608 never sees a `SELECT`), the IDOR had no
+rule, the SSRF went through a helper that only checks the scheme, the MD5
+password hash was reported only as a generic weak hash, and the photo route was
+reported as path traversal although its `<int:>` ID and server-made file name
+carry no input. New rules `VX-PY-SQL` and `VX-PY-IDOR`, flow into same-file
+helpers, and the password-hash relabel are in `docs/scanning.md` under
+*Python request-flow checks*. The case was written with the fix, so it is a
+regression guard; the outside check is the same 13 real repositories.
+
+The baseline before it (29.10.2026, 19 cases, 102 issues) read 100% / 100%.
 
 The rise is the seven misses that had been the work list since 13.10.2026:
 

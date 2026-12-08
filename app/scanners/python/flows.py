@@ -1,9 +1,13 @@
 """
-Python checks Bandit has no rule for: SSRF, path traversal, unverified JWTs.
+Python checks Bandit has no rule for: SSRF, path traversal, unverified JWTs,
+SQL assembled from request input in pieces, and records fetched by an ID from
+the URL with no ownership check (IDOR).
 
 Purpose:
 - Report a request to a customer-chosen URL, a file path built from request
-  input, and a JWT decoded with its signature check turned off.
+  input, a JWT decoded with its signature check turned off, a query string
+  that request input is interpolated into before it reaches `execute`, and a
+  logged-in route that loads and returns any record whose ID the caller names.
 
 Each of the first two is a call that is fine with the service's own values and
 wrong with the customer's, so a name match cannot judge it (that is why Bandit
@@ -19,9 +23,13 @@ assignments inside one function:
   conversion. A function that checks the URL's host, or that the resolved path
   stays inside its directory, is taken as handling it.
 
-Deliberately narrow. Flow across functions is not followed, so a value passed
-into a helper is missed; that is what the AI triage agent's candidates are
-for. A narrow rule that is right keeps its findings worth reading.
+Flow into a helper defined in the same file is followed one level deep: a
+helper whose parameter reaches a sink is reported when a route passes it
+request input (`fetch_image(request.form["url"])`). Flow across files is not;
+that is what the AI triage agent's candidates are for. Flask route parameters
+with an `int`, `float` or `uuid` converter are numbers, not text, and do not
+count as input. Deliberately narrow: a narrow rule that is right keeps its
+findings worth reading.
 """
 from __future__ import annotations
 
@@ -71,8 +79,21 @@ _PARAM_MARKERS = {"Query", "Path", "Form", "Body", "Header", "Cookie"}
 _TEXT_ANNOTATIONS = {"str", "HttpUrl", "AnyUrl", "AnyHttpUrl", "Url"}
 
 # Words that show a function checks where a URL points.
-_HOST_CHECKS = {"hostname", "netloc", "is_safe_url", "url_has_allowed_host_and_scheme",
-                "ALLOWED_HOSTS", "allowed_hosts", "ALLOWLIST", "allowlist", "is_private", "ip_address"}
+_HOST_CHECKS = {"is_safe_url", "url_has_allowed_host_and_scheme", "ALLOWED_HOSTS", "allowed_hosts",
+                "ALLOWLIST", "allowlist", "is_private", "ip_address", "gethostbyname", "getaddrinfo"}
+# `parsed.hostname` / `parsed.netloc` show a host check only when compared or
+# handed to a checker: `if not parsed.netloc` only checks that a host exists.
+_HOST_ATTRS = {"hostname", "netloc"}
+_HOST_CHECKER = re.compile(r"(?i)allow|safe|valid|check|block|private|resolve|gethost|getaddr|ip_?addr|trusted")
+
+# DB-API and ORM calls that take SQL text as their first argument.
+_SQL_SINKS = {"execute", "executemany", "executescript", "exec_driver_sql", "raw", "mogrify"}
+_SQL_ARG_NAMES = {"sql", "query", "statement", "operation", "raw_query"}
+# Mutating a container with tainted input taints the container.
+_CONTAINER_ADDERS = {"append", "extend", "insert", "add", "appendleft"}
+# Flask route rule converters: `<int:item_id>`, `<path:name>`, `<name>`.
+_ROUTE_CONVERTER = re.compile(r"<(?:(\w+)(?:\([^)]*\))?:)?(\w+)>")
+_NUMERIC_CONVERTERS = {"int", "float", "uuid"}
 # Calls that show a function checks where a path ends up.
 _CONTAINMENT_CHECKS = {"is_relative_to", "commonpath", "safe_join", "realpath", "resolve"}
 
@@ -96,7 +117,7 @@ _JWT_FIX = (
 
 @dataclass
 class Hit:
-    kind: str          # ssrf | path_traversal | jwt_unverified
+    kind: str          # ssrf | path_traversal | jwt_unverified | sql | idor
     line: int
     direct: bool       # the request input is in the call itself
 
@@ -136,6 +157,16 @@ class _Taint:
             return True, True
         if isinstance(node, ast.Name):
             return node.id in self.names, False
+        if isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp):
+            # `",".join("?" for _ in ids)` is as many placeholders as ids, not
+            # the ids: only what the comprehension yields carries input.
+            local = _Taint(self.names)
+            for gen in node.generators:
+                if local.of(gen.iter)[0]:
+                    local.bind(gen.target)
+            parts = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            results = [local.of(p) for p in parts]
+            return any(t for t, _ in results), any(d for _, d in results)
         tainted = direct = False
         for child in ast.iter_child_nodes(node):
             t, d = self.of(child)
@@ -152,14 +183,32 @@ class _Taint:
             self.bind(target.value)
 
 
+def _route_decorators(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Call]:
+    return [
+        d for d in fn.decorator_list
+        if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in _ROUTE_DECORATORS
+    ]
+
+
+def _route_rule_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, str]:
+    """`{"item_id": "int"}` for `@bp.route("/items/<int:item_id>")`; FastAPI `{x}` gives ''."""
+    out: dict[str, str] = {}
+    for d in _route_decorators(fn):
+        if not d.args or not isinstance(d.args[0], ast.Constant) or not isinstance(d.args[0].value, str):
+            continue
+        rule = d.args[0].value
+        for conv, name in _ROUTE_CONVERTER.findall(rule):
+            out[name] = conv or "string"
+        for name in re.findall(r"\{(\w+)(?::\w+)?\}", rule):
+            out.setdefault(name, "")
+    return out
+
+
 def _route_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     """Parameters a route function receives from the request."""
-    is_route = any(
-        isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in _ROUTE_DECORATORS
-        for d in fn.decorator_list
-    )
-    if not is_route:
+    if not _route_decorators(fn):
         return set()
+    numeric = {n for n, conv in _route_rule_params(fn).items() if conv in _NUMERIC_CONVERTERS}
     args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
     defaults = [None] * (len(fn.args.posonlyargs) + len(fn.args.args) - len(fn.args.defaults))
     defaults += list(fn.args.defaults) + list(fn.args.kw_defaults)
@@ -175,6 +224,8 @@ def _route_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
         names |= {n.attr for n in ast.walk(ann) if isinstance(n, ast.Attribute)} if ann else set()
         # Plain path and query parameters (`name: str`). Flask route params
         # (`<name>` in the rule) arrive unannotated.
+        if arg.arg in numeric:
+            continue  # `<int:item_id>`: Flask has already made it a number
         if (ann is None and arg.arg not in ("self", "cls", "request", "db", "session")) or names & _TEXT_ANNOTATIONS:
             out.add(arg.arg)
     return out
@@ -278,8 +329,129 @@ def _names_in(fn: ast.AST) -> set[str]:
     return out
 
 
-def _scan_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[Hit]:
-    taint = _Taint(_route_params(fn))
+def _checks_host(fn: ast.AST) -> bool:
+    """The function checks where a URL points: an allow-list, an IP check, or a compared host."""
+    if _names_in(fn) & _HOST_CHECKS:
+        return True
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Compare):
+            parts: list[ast.AST] = [n.left, *n.comparators]
+        elif isinstance(n, ast.Call) and _HOST_CHECKER.search(_dotted(n.func).rsplit(".", 1)[-1] or "-"):
+            parts = [*n.args, *(k.value for k in n.keywords)]
+        else:
+            continue
+        if any(isinstance(a, ast.Attribute) and a.attr in _HOST_ATTRS for p in parts for a in ast.walk(p)):
+            return True
+    return False
+
+
+def _allowlisted(fn: ast.AST) -> set[str]:
+    """
+    Names the function checks against a fixed set or pattern before use:
+    `if sort not in COLUMNS`, `col.isidentifier()`, `re.fullmatch(r"\\w+", col)`.
+    Interpolating such a value into SQL is how ORDER BY and column names are
+    meant to be done.
+    """
+    out: set[str] = set()
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Compare) and any(isinstance(op, ast.In | ast.NotIn) for op in n.ops):
+            if isinstance(n.left, ast.Name):
+                out.add(n.left.id)
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            if n.func.attr in ("isdigit", "isdecimal", "isnumeric", "isalnum", "isalpha", "isidentifier"):
+                if isinstance(n.func.value, ast.Name):
+                    out.add(n.func.value.id)
+            elif n.func.attr in ("match", "fullmatch") and len(n.args) >= 2 and isinstance(n.args[1], ast.Name):
+                out.add(n.args[1].id)
+    return out
+
+
+class _Sql:
+    """Strings that request input has been interpolated into, and where that happened."""
+
+    def __init__(self, taint: _Taint, checked: set[str]) -> None:
+        self.taint = taint
+        self.checked = checked
+        self.names: dict[str, int] = {}   # variable -> line the input went in
+
+    def _input(self, node: ast.AST) -> bool:
+        tainted, direct = self.taint.of(node)
+        if not tainted or direct:
+            return tainted
+        used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and n.id in self.taint.names}
+        return not (used and used <= self.checked)
+
+    def _text(self, node: ast.AST) -> bool:
+        return (
+            (isinstance(node, ast.Constant) and isinstance(node.value, str))
+            or isinstance(node, ast.JoinedStr)
+            or (isinstance(node, ast.Name) and node.id in self.names)
+        )
+
+    def built(self, node: ast.AST | None) -> int | None:
+        """Line where request input is spliced into query text inside `node`, or None."""
+        if node is None:
+            return None
+        # Already-built text reports where the input first went in.
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and sub.id in self.names:
+                return self.names[sub.id]
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.JoinedStr):
+                if any(isinstance(v, ast.FormattedValue) and self._input(v.value) for v in sub.values):
+                    return sub.lineno
+            elif isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Add):
+                if (self._text(sub.left) and self._input(sub.right)) or (self._text(sub.right) and self._input(sub.left)):
+                    return sub.lineno
+            elif isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Mod):
+                if self._text(sub.left) and self._input(sub.right):
+                    return sub.lineno
+            elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and self._text(sub.func.value):
+                if sub.func.attr in ("format", "join") and any(
+                    self._input(a) for a in [*sub.args, *(k.value for k in sub.keywords)]
+                ):
+                    return sub.lineno
+        return None
+
+    def assign(self, target: ast.AST, line: int | None) -> None:
+        if not isinstance(target, ast.Name):
+            return
+        if line is None:
+            self.names.pop(target.id, None)
+        else:
+            self.names[target.id] = line
+
+
+def _sql_arg(call: ast.Call) -> ast.AST | None:
+    for kw in call.keywords:
+        if kw.arg in _SQL_ARG_NAMES:
+            return kw.value
+    return call.args[0] if call.args else None
+
+
+# Per helper: its parameter names, and the hits each parameter (by index) reaches.
+_Summary = tuple[list[str], dict[int, list[Hit]]]
+
+
+def _helper_hits(call: ast.Call, summary: _Summary, taint: _Taint) -> list[Hit]:
+    params, per_param = summary
+    out: list[Hit] = []
+    for i, arg in enumerate(call.args):
+        if i in per_param and taint.of(arg)[0]:
+            out.extend(per_param[i])
+    for kw in call.keywords:
+        if kw.arg in params and params.index(kw.arg) in per_param and taint.of(kw.value)[0]:
+            out.extend(per_param[params.index(kw.arg)])
+    return out
+
+
+def _scan_function(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    seed: set[str] | None = None,
+    summaries: dict[str, _Summary] | None = None,
+) -> list[Hit]:
+    taint = _Taint(_route_params(fn) if seed is None else seed)
+    sql = _Sql(taint, _allowlisted(fn))
     body_nodes = [n for n in ast.walk(fn) if n is not fn]
     # Source order, so `x = request.args[...]` taints `x` before `open(x)`.
     body_nodes.sort(key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
@@ -287,17 +459,25 @@ def _scan_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[Hit]:
     nested = {id(n) for d in body_nodes if isinstance(d, ast.FunctionDef | ast.AsyncFunctionDef)
               for n in ast.walk(d)}
     names = _names_in(fn)
-    checks_host = bool(names & _HOST_CHECKS)
+    checks_host = _checks_host(fn)
     checks_path = bool(names & _CONTAINMENT_CHECKS) or any("traversal" in n.lower() for n in names)
 
     hits: list[Hit] = []
     seen: set[tuple[str, int]] = set()
     unverified: list[int] = []
 
+    def add(hit: Hit) -> None:
+        if (hit.kind, hit.line) not in seen:
+            seen.add((hit.kind, hit.line))
+            hits.append(hit)
+
     for node in body_nodes:
         if id(node) in nested:
             continue
         if isinstance(node, ast.Assign):
+            built = sql.built(node.value)
+            for t in node.targets:
+                sql.assign(t, built)
             if taint.of(node.value)[0]:
                 for t in node.targets:
                     if (
@@ -313,8 +493,12 @@ def _scan_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[Hit]:
                     if isinstance(t, ast.Name):
                         taint.names.discard(t.id)
         elif isinstance(node, ast.AnnAssign | ast.AugAssign | ast.NamedExpr):
-            if node.value is not None and taint.of(node.value)[0]:
-                taint.bind(node.target)
+            if node.value is not None:
+                built = sql.built(node.value)
+                if built is not None:
+                    sql.assign(node.target, built)
+                if taint.of(node.value)[0]:
+                    taint.bind(node.target)
         elif isinstance(node, ast.For | ast.comprehension):
             if taint.of(node.iter)[0]:
                 taint.bind(node.target)
@@ -322,7 +506,32 @@ def _scan_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[Hit]:
             if node.optional_vars is not None and taint.of(node.context_expr)[0]:
                 taint.bind(node.optional_vars)
         elif isinstance(node, ast.Call):
-            if _dotted(node.func) in ("jwt.decode", "jose.jwt.decode"):
+            func = node.func
+            # `clauses.append(f"... {q} ...")`: the list now holds the input.
+            if (
+                isinstance(func, ast.Attribute) and func.attr in _CONTAINER_ADDERS
+                and isinstance(func.value, ast.Name)
+            ):
+                built = None
+                for a in node.args:
+                    built = built or sql.built(a)
+                if built is not None:
+                    sql.assign(func.value, built)
+                if any(taint.of(a)[0] for a in node.args):
+                    taint.bind(func.value)
+                continue
+            if summaries and isinstance(func, ast.Name) and func.id in summaries:
+                for h in _helper_hits(node, summaries[func.id], taint):
+                    add(Hit(h.kind, h.line, False))
+            if isinstance(func, ast.Attribute) and func.attr in _SQL_SINKS:
+                arg = _sql_arg(node)
+                line = sql.built(arg)
+                if line is None and arg is not None and _is_source(arg):
+                    line = node.lineno
+                if line is not None:
+                    add(Hit("sql", line, True))
+                continue
+            if _dotted(func) in ("jwt.decode", "jose.jwt.decode"):
                 if _jwt_unverified(node):
                     unverified.append(node.lineno)
                 continue
@@ -330,11 +539,10 @@ def _scan_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[Hit]:
             if method and not checks_host:
                 url = _url_arg(node, method)
                 tainted, direct = taint.of(url)
-                if tainted and not _fixed_host(url, taint) and ("ssrf", node.lineno) not in seen:
-                    seen.add(("ssrf", node.lineno))
-                    hits.append(Hit("ssrf", node.lineno, direct))
+                if tainted and not _fixed_host(url, taint):
+                    add(Hit("ssrf", node.lineno, direct))
                 continue
-            name = _dotted(node.func)
+            name = _dotted(func)
             if not checks_path and (name in _PATH_SINKS or name.rsplit(".", 1)[-1] in ("send_file", "FileResponse")):
                 args = [*node.args, *(kw.value for kw in node.keywords if kw.arg in (None, "path", "file", "filename", "path_or_file"))]
                 results = [taint.of(a) for a in args]
@@ -342,12 +550,159 @@ def _scan_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[Hit]:
                     line = node.lineno
                     # `send_file(os.path.join(DIR, name))` is one issue: the outer call is reported.
                     if not any(k == "path_traversal" and abs(ln - line) <= 2 for k, ln in seen):
-                        seen.add(("path_traversal", line))
-                        hits.append(Hit("path_traversal", line, any(d for _, d in results)))
+                        add(Hit("path_traversal", line, any(d for _, d in results)))
 
     if unverified:
         hits.append(Hit("jwt_unverified", unverified[0], True))
     return hits
+
+
+def _summaries(tree: ast.Module) -> dict[str, _Summary]:
+    """For each plain module-level function: which of its parameters reach a sink."""
+    out: dict[str, _Summary] = {}
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or _route_decorators(fn):
+            continue
+        params = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)]
+        per_param: dict[int, list[Hit]] = {}
+        for i, param in enumerate(params):
+            reached = [h for h in _scan_function(fn, seed={param}) if h.kind != "jwt_unverified"]
+            if reached:
+                per_param[i] = reached
+        if per_param:
+            out[fn.name] = (params, per_param)
+    return out
+
+
+# ── IDOR: a record loaded by the ID in the URL, with no ownership check ─────
+
+_AUTH_DECORATOR = re.compile(r"(?i)login_required|auth|jwt_required|token_required|requires?_login|logged_in")
+# Routes for staff see every record by design.
+_PRIVILEGED = re.compile(r"(?i)admin|staff|superuser|permission|role|owner|group|scope")
+_AUTHZ_CALL = re.compile(
+    r"(?i)authori[sz]|permission|^can_|^check_|^ensure_|^require|owner|has_access|^assert_|^verify_access"
+)
+_LOOKUP_CALLS = {
+    "execute", "get", "get_or_404", "first_or_404", "one_or_404", "filter", "filter_by", "where",
+    "get_object_or_404", "find_one", "find_by_id", "scalar", "scalars",
+}
+_ID_PARAM = re.compile(r"(?i)(?:^|_)(?:id|pk|uuid)$")
+_USER_EXPRS = {"g.user", "current_user", "request.user", "flask_login.current_user", "info.context.user"}
+
+
+def _call_name(node: ast.Call) -> str:
+    return _dotted(node.func).rsplit(".", 1)[-1] or (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+
+
+def _user_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """FastAPI `user: User = Depends(get_current_user)`."""
+    out: set[str] = set()
+    args = [*fn.args.args, *fn.args.kwonlyargs]
+    defaults = [None] * (len(fn.args.args) - len(fn.args.defaults)) + list(fn.args.defaults) + list(fn.args.kw_defaults)
+    for arg, default in zip(args, defaults, strict=False):
+        if isinstance(default, ast.Call) and _call_name(default) in ("Depends", "Security"):
+            if "user" in ast.unparse(default).lower() or "user" in arg.arg.lower():
+                out.add(arg.arg)
+    return out
+
+
+def _mentions_user(node: ast.AST, user_names: set[str]) -> bool:
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Attribute | ast.Name):
+            dotted = _dotted(sub)
+            if dotted in _USER_EXPRS or dotted in user_names:
+                return True
+        if isinstance(sub, ast.Subscript) and _dotted(sub.value) == "session":
+            if "user" in ast.unparse(sub.slice).lower():
+                return True
+        if isinstance(sub, ast.Call) and _dotted(sub.func) == "session.get" and sub.args:
+            if "user" in ast.unparse(sub.args[0]).lower():
+                return True
+    return False
+
+
+def _authorizes(fn: ast.FunctionDef | ast.AsyncFunctionDef, user_names: set[str]) -> bool:
+    """The function scopes a query to the caller, compares an owner to them and bails, or calls a checker."""
+    for node in ast.walk(fn):
+        if isinstance(node, ast.If) and _mentions_user(node.test, user_names):
+            if any(isinstance(s, ast.Raise | ast.Return) or (
+                isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+            ) for s in node.body):
+                return True
+        elif isinstance(node, ast.Assert) and _mentions_user(node.test, user_names):
+            return True
+        elif isinstance(node, ast.Call):
+            name = _call_name(node)
+            if name in _LOOKUP_CALLS and _mentions_user(node, user_names):
+                return True
+            if name and _AUTHZ_CALL.search(name) and not _AUTH_DECORATOR.search(name):
+                return True
+    return False
+
+
+def _authenticated(fn: ast.FunctionDef | ast.AsyncFunctionDef, user_names: set[str]) -> bool:
+    decorators = [_dotted(d.func if isinstance(d, ast.Call) else d) for d in fn.decorator_list]
+    return bool(user_names) or any(_AUTH_DECORATOR.search(d) for d in decorators)
+
+
+def _privileged(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    decorators = [_dotted(d.func if isinstance(d, ast.Call) else d) for d in fn.decorator_list]
+    return any(_PRIVILEGED.search(d) for d in decorators if not _ROUTE_DECORATORS & {d.rsplit(".", 1)[-1]})
+
+
+def _record_lookup(fn: ast.FunctionDef | ast.AsyncFunctionDef, ids: set[str]) -> tuple[set[str], int] | None:
+    """Variables assigned from a DB lookup by a URL ID, and the first such line."""
+    records: set[str] = set()
+    first = 0
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call | ast.Await):
+            continue
+        for call in ast.walk(node.value):
+            if not isinstance(call, ast.Call) or _call_name(call) not in _LOOKUP_CALLS:
+                continue
+            args = [*call.args, *(k.value for k in call.keywords)]
+            if any(isinstance(n, ast.Name) and n.id in ids for a in args for n in ast.walk(a)):
+                records |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+                first = node.lineno if not first else min(first, node.lineno)
+                break
+    return (records, first) if records else None
+
+
+def _idor_hits(tree: ast.Module) -> list[Hit]:
+    """
+    A logged-in route that loads a record by the ID in its URL and hands it
+    back, with nothing tying the record to the caller. Only reported in a file
+    where another logged-in route does check ownership: that is what shows the
+    records belong to users, and that this route forgot.
+    """
+    routes = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and _route_decorators(n)
+    ]
+    checked = False
+    candidates: list[Hit] = []
+    for fn in routes:
+        users = _user_params(fn)
+        if not _authenticated(fn, users) or _privileged(fn):
+            continue
+        if _authorizes(fn, users):
+            checked = True
+            continue
+        ids = {n for n in _route_rule_params(fn) if _ID_PARAM.search(n)}
+        if not ids:
+            continue
+        found = _record_lookup(fn, ids)
+        if not found:
+            continue
+        records, line = found
+        returned = any(
+            isinstance(r, ast.Return) and r.value is not None
+            and any(isinstance(n, ast.Name) and n.id in records for n in ast.walk(r.value))
+            for r in ast.walk(fn)
+        )
+        if returned:
+            candidates.append(Hit("idor", line, False))
+    return candidates if checked else []
 
 
 def scan_source(text: str) -> list[Hit]:
@@ -355,10 +710,12 @@ def scan_source(text: str) -> list[Hit]:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return []
+    summaries = _summaries(tree)
     hits: list[Hit] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            hits.extend(_scan_function(node))
+            hits.extend(_scan_function(node, summaries=summaries))
+    hits.extend(_idor_hits(tree))
     # A module that verifies tokens somewhere uses unverified decodes to peek
     # (which issuer, which key, is it ours) before verifying. Only a module
     # that never verifies is reported.
@@ -372,7 +729,13 @@ def scan_source(text: str) -> list[Hit]:
                 hits.append(Hit("jwt_unverified", sub.lineno, True))
     if verifies:
         hits = [h for h in hits if h.kind != "jwt_unverified"]
-    return sorted(hits, key=lambda h: h.line)
+    # A helper's sink is reached from every route that calls it: report it once.
+    unique: dict[tuple[str, int], Hit] = {}
+    for h in hits:
+        prev = unique.get((h.kind, h.line))
+        if prev is None or (h.direct and not prev.direct):
+            unique[(h.kind, h.line)] = h
+    return sorted(unique.values(), key=lambda h: h.line)
 
 
 _RULES = {
@@ -385,6 +748,27 @@ _RULES = {
         "VX-PY-PATH", "Path traversal: file path built from request input", "high", 22,
         "A name like ../../etc/passwd, or an absolute path, which os.path.join lets "
         "replace the base directory entirely, reaches files outside the intended one.", _PATH_FIX,
+    ),
+    "sql": (
+        "VX-PY-SQL", "SQL injection: request input written into the query text", "high", 89,
+        "Request input is interpolated into SQL (an f-string, `+`, `%` or `.format`) "
+        "instead of being passed as a bound parameter, so a quote in the input ends "
+        "the string and the rest runs as SQL: UNION SELECT reads any table.", (
+            "Keep the query text fixed and pass values as parameters: "
+            "`execute(\"... LIKE ?\", (f\"%{q}%\",))`. Column or sort names cannot be "
+            "parameters; check those against a fixed list first."
+        ),
+    ),
+    "idor": (
+        "VX-PY-IDOR", "Missing ownership check: record loaded by the ID in the URL", "high", 639,
+        "This logged-in route loads a record by the ID in its URL and returns it "
+        "without checking it belongs to the caller, while other routes in the same "
+        "file do check. Any signed-in user can change the number and read someone "
+        "else's record.", (
+            "Scope the lookup to the caller (`WHERE id = ? AND user_id = ?`), or "
+            "compare the record's owner to the signed-in user and return 404 when they "
+            "differ, as the other routes in this file do."
+        ),
     ),
     "jwt_unverified": (
         "VX-PY-JWT", "JWT signature not verified", "critical", 347,
@@ -405,7 +789,7 @@ def findings_for_file(scanner: str, rel: str, text: str) -> list[RawFinding]:
             severity=severity,
             category="sast",
             title=f"{title} ({rule_id})",
-            description=why + ("" if hit.kind == "jwt_unverified" else "\n\nRequest input reaches this call."),
+            description=why + ("\n\nRequest input reaches this call." if hit.kind in ("ssrf", "path_traversal") else ""),
             file_path=rel,
             line_start=hit.line,
             evidence=code[:300] or None,
