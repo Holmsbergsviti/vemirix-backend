@@ -40,7 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.ai.risk_score import band_for_score
+from app.ai.risk_score import band_for_score, worst_severity
 from app.core.errors import NotFoundError, ScanError
 from app.core.logging import get_logger
 from app.models.scan_job import ScanJob
@@ -146,7 +146,7 @@ def build_report_context(job: ScanJob) -> dict:
         "repo_name": job.repo.full_name if job.repo else "Unknown Repository",
         "scan_id": job.id,
         "risk_score": job.risk_score or 0,
-        "risk_label": band_for_score(job.risk_score or 0),
+        "risk_label": band_for_score(job.risk_score or 0, worst_severity(f.severity for f in sorted_findings)),
         "commit_hash": job.commit_hash,
         "branch": job.branch,
         "finished_at": job.finished_at,

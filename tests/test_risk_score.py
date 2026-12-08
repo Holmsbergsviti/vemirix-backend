@@ -144,6 +144,19 @@ def test_band_matches_score(findings, band):
     assert compute_risk_score(findings).label == band
 
 
+def test_band_never_names_a_worse_level_than_any_finding():
+    """
+    Six highs score in the 90s. Labelling that "Critical risk" above a count of
+    "0 critical" read as a contradiction (toolshed report, Dec 2026): the band
+    is capped at the worst severity, the number is not.
+    """
+    breakdown = compute_risk_score(repo(high=6, low=1))
+    assert breakdown.score >= 80
+    assert breakdown.label == "High"
+    assert compute_risk_score(repo(medium=40)).label in ("Minimal", "Low", "Moderate")
+    assert compute_risk_score(repo(critical=1, high=6)).label == "Critical"
+
+
 def test_counts_are_reported_even_when_severities_are_absent():
     breakdown = compute_risk_score(repo(critical=1, low=2))
     assert (breakdown.critical_count, breakdown.high_count, breakdown.low_count) == (1, 0, 2)
