@@ -63,6 +63,11 @@ def test_risk_label_bands():
     assert band_for_score(45) == "Moderate"
     assert band_for_score(25) == "Low"
     assert band_for_score(5) == "Minimal"
+    # Capped at the worst open finding.
+    assert band_for_score(91, "high") == "High"
+    assert band_for_score(45, "low") == "Low"
+    assert band_for_score(10, None) == "Minimal"
+    assert band_for_score(91, "critical") == "Critical"
 
 
 def test_the_report_uses_the_same_bands_as_the_score():

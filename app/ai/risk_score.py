@@ -49,6 +49,11 @@ change to the constants that breaks the intended meaning fails the build.
 | One leaked live credential | 81 | Critical |
 | Two leaked live credentials | 95 | Critical |
 | 42 criticals and 80 highs | 100 | Critical |
+| Six highs, nothing critical | 91 | High (band capped) |
+
+The band is capped at the worst open severity: a score of 80+ built from highs
+alone is labelled High, not Critical, because "Critical risk" above "0
+critical" reads as a contradiction. Only the label is capped, never the number.
 
 Measured against real packages: Pygments 60, Bandit 42, rich 9, stevedore 5.
 
@@ -129,12 +134,36 @@ class RiskBreakdown:
     score_version: int = SCORE_VERSION
 
 
-def band_for_score(score: int) -> str:
+# The most a band can say for a given worst open severity. The score adds up
+# volume (six highs reach 91), but "Critical risk" over "0 critical" reads as a
+# contradiction: the band names the kind of problem, so it never claims a worse
+# kind than any finding has. The number itself is left alone.
+_BAND_CAP: dict[str | None, str] = {
+    "critical": "Critical",
+    "high": "High",
+    "medium": "Moderate",
+    "low": "Low",
+    "info": "Minimal",
+    None: "Minimal",
+}
+_BAND_ORDER = ("Minimal", "Low", "Moderate", "High", "Critical")
+
+
+def worst_severity(severities) -> str | None:
+    """The most severe of `severities` (any iterable of severity strings), or None."""
+    present = set(severities)
+    return next((s for s in _SEVERITY_ORDER if s in present), None)
+
+
+def band_for_score(score: int, worst: str | None = "critical") -> str:
     """
-    The band a 0-100 score falls in. Public because the report service and the
-    frontend both need it, and three copies of a threshold is how they drift.
+    The band a 0-100 score falls in, capped at the worst open severity
+    (`worst`, None when nothing is open). Public because the report service and
+    the frontend both need it, and three copies of a threshold is how they drift.
     """
-    return _label(score)
+    band = _label(score)
+    cap = _BAND_CAP.get(worst, "Critical")
+    return band if _BAND_ORDER.index(band) <= _BAND_ORDER.index(cap) else cap
 
 
 def _label(score: int) -> str:
@@ -195,7 +224,7 @@ def compute_risk_score(findings: list[CanonicalFinding]) -> RiskBreakdown:
 
     return RiskBreakdown(
         score=score,
-        label=_label(score),
+        label=band_for_score(score, worst_severity(f.severity for f in sorted_findings)),
         critical_count=counts["critical"],
         high_count=counts["high"],
         medium_count=counts["medium"],

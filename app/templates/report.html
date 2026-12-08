@@ -285,7 +285,7 @@
   <h4>Risk score</h4>
   <p>
     The score from 0 to 100 combines the number and severity of open findings.
-    Bands: 80 and above is critical, 60–79 high, 40–59 moderate, 20–39 low, below 20 minimal.
+    Bands: 80 and above is critical, 60–79 high, 40–59 moderate, 20–39 low, below 20 minimal. The band never names a worse level than the most severe open finding: with no critical finding it stops at high.
     Findings marked as suppressed in {{ app_name }} are excluded from this report and from the score.
   </p>
 
