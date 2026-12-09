@@ -17,7 +17,7 @@ from app.core.errors import ConflictError, NotFoundError
 from app.db.base import new_uuid
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember
-from app.services import invite_service
+from app.services import invite_service, webhook_service
 from app.services.trend_service import MAX_DAYS, workspace_trend
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -263,6 +263,54 @@ async def list_invites(workspace_id: str, current_user: CurrentUser, db: DBDep):
 @router.delete("/{workspace_id}/invites/{invite_id}", status_code=204)
 async def revoke_invite(workspace_id: str, invite_id: str, current_user: CurrentUser, db: DBDep):
     await invite_service.revoke(db, workspace_id, invite_id, current_user.id)
+
+
+class WebhookOut(BaseModel):
+    url: str | None
+    # Only present in the response that creates the webhook: it is never shown again.
+    secret: str | None = None
+
+
+class SetWebhookRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=500)
+
+
+@router.get("/{workspace_id}/webhook", response_model=WebhookOut)
+async def get_webhook(workspace_id: str, current_user: CurrentUser, db: DBDep):
+    """The webhook URL (never the secret). Owners and admins only."""
+    ws = await webhook_service.manager_workspace(db, workspace_id, current_user.id)
+    return WebhookOut(url=ws.webhook_url)
+
+
+@router.put("/{workspace_id}/webhook", response_model=WebhookOut)
+async def put_webhook(
+    workspace_id: str, body: SetWebhookRequest, current_user: CurrentUser, db: DBDep,
+):
+    """
+    Post to this URL (Slack, Discord or any https endpoint) when a scan finds
+    new critical or high findings. Returns a signing secret once: requests carry
+    `X-Vemirix-Signature: sha256=<HMAC-SHA256 of the body>`. Replaces any
+    earlier webhook and its secret.
+    """
+    ws, secret = await webhook_service.set_webhook(db, workspace_id, body.url, current_user.id)
+    return WebhookOut(url=ws.webhook_url, secret=secret)
+
+
+@router.delete("/{workspace_id}/webhook", status_code=204)
+async def delete_webhook(workspace_id: str, current_user: CurrentUser, db: DBDep):
+    await webhook_service.clear_webhook(db, workspace_id, current_user.id)
+
+
+class WebhookTestOut(BaseModel):
+    status: int
+    ok: bool
+
+
+@router.post("/{workspace_id}/webhook/test", response_model=WebhookTestOut)
+async def test_webhook(workspace_id: str, current_user: CurrentUser, db: DBDep):
+    """Send a sample message. 422 if the URL cannot be reached or is not allowed."""
+    status = await webhook_service.send_test(db, workspace_id, current_user.id)
+    return WebhookTestOut(status=status, ok=status < 300)
 
 
 @router.get("/{workspace_id}/trends", response_model=list[TrendPointOut])

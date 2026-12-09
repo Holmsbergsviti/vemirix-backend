@@ -167,6 +167,9 @@ async def fetch(
     client: httpx.AsyncClient | None = None,
     method: str = "GET",
     timeout: float = DEFAULT_TIMEOUT,
+    content: bytes | None = None,
+    extra_headers: dict[str, str] | None = None,
+    follow_redirects: bool = True,
 ) -> Response:
     """
     Fetch a user-supplied URL, safely.
@@ -187,14 +190,14 @@ async def fetch(
             # the name cannot resolve elsewhere between the check and the call.
             pinned = url.copy_with(host=ip)
             headers = {"Host": url.netloc.decode(), "User-Agent": USER_AGENT,
-                       "Accept": "*/*"}
+                       "Accept": "*/*", **(extra_headers or {})}
 
             response = await client.request(
-                method, pinned, headers=headers,
+                method, pinned, headers=headers, content=content,
                 extensions={"sni_hostname": url.host},
             )
 
-            if response.is_redirect and response.headers.get("location"):
+            if follow_redirects and response.is_redirect and response.headers.get("location"):
                 chain.append(str(url))
                 current = str(url.join(response.headers["location"]))
                 continue
