@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from app.scanners.base import RawFinding, ScannerBase
-from app.scanners.polyglot import redirects, structure
+from app.scanners.polyglot import redirects, spring, structure
 from app.scanners.polyglot.context import FileContext, is_comment, parameterised_template_lines
 from app.scanners.polyglot.flow import SourceFile, analyse, parse
 from app.scanners.polyglot.rules import RULES, Rule
@@ -118,6 +118,31 @@ def _without_own_merge_calls(findings: list[RawFinding], files: list[SourceFile]
     return out
 
 
+_BROWSER_SESSIONS = re.compile(r"\bformLogin\s*\(|\brememberMe\s*\(|\bloginPage\s*\(|\boauth2Login\s*\(")
+_ECHOES_XML = re.compile(r"\.getTextContent\s*\(|\.getNodeValue\s*\(|\.getElementText\s*\(")
+_RESPONDS = re.compile(r"@RestController\b|@ResponseBody\b|\bHttpServletResponse\b")
+
+
+def _xxe_echoed(findings: list[RawFinding], files: list[SourceFile]) -> list[RawFinding]:
+    """
+    XXE whose parsed text goes back in the response is a direct file read
+    (`<!ENTITY x SYSTEM "file:///etc/passwd">` comes back in the reply), not
+    a blind one: high, not medium.
+    """
+    by_rel = {src.rel: "\n".join(src.lines) for src in files if src.language == "java"}
+    for f in findings:
+        if f.extra.get("test_id") != "VX-JAVA-XXE" or f.severity != "medium":
+            continue
+        text = by_rel.get(f.file_path or "", "")
+        if _ECHOES_XML.search(text) and _RESPONDS.search(text):
+            f.severity = "high"
+            f.description += (
+                " Here the parsed text is read with getTextContent() in a controller that returns "
+                "it, so the contents of a file the entity names come straight back in the response."
+            )
+    return findings
+
+
 _RULES_BY_LANGUAGE: dict[str, tuple[Rule, ...]] = {
     lang: tuple(r for r in RULES if lang in r.languages) for lang in SUPPORTED_LANGUAGES
 }
@@ -170,7 +195,7 @@ class PolyglotSASTScanner(ScannerBase):
             ctx = contexts[src.rel] = flows[src.rel].context(src)
             findings.extend(self._scan_lines(src, ctx, validators))
         findings.extend(self._structural(files, contexts, self._templates()))
-        return _without_own_merge_calls(findings, files)
+        return _xxe_echoed(_without_own_merge_calls(findings, files), files)
 
     def _templates(self) -> list[tuple[str, str, list[str]]]:
         """(path, engine, lines) of server-side templates, for their raw output."""
@@ -197,16 +222,17 @@ class PolyglotSASTScanner(ScannerBase):
             *structure.prototype_pollution(files, contexts, make),
             *structure.template_xss(templates, files, contexts, make),
             *structure.redos(files, make),
+            *spring.check(files, make),
         ]
 
     def _structural_finding(
         self, *, rule_id: str, title: str, severity: str, cwe: int, rel: str, line: int,
-        evidence: str, description: str, fix: str, language: str = "javascript",
+        evidence: str, description: str, fix: str, language: str = "javascript", category: str = "sast",
     ) -> RawFinding:
         return RawFinding(
             scanner=self.name,
             severity=severity,
-            category="sast",
+            category=category,
             title=f"{title} ({rule_id})",
             description=description,
             file_path=rel,
@@ -263,6 +289,8 @@ class PolyglotSASTScanner(ScannerBase):
                     "algorithms" in nxt for nxt in lines[lineno: lineno + 3]
                 ):
                     continue  # options object written over the next lines
+                if rule.id == "VX-JAVA-CSRF-OFF" and not _BROWSER_SESSIONS.search(text):
+                    continue  # API-only config (basic auth, tokens): no browser cookie to ride on
                 if rule.id == "VX-JWT-ALG-HEADER" and _header_is_literal(match.group(0), lineno, ctx):
                     continue  # `const header = { alg: 'HS256' }` when signing
                 if rule.cwe == 601:

@@ -117,7 +117,7 @@ _JWT_FIX = (
 
 @dataclass
 class Hit:
-    kind: str          # ssrf | path_traversal | jwt_unverified | sql | idor
+    kind: str          # ssrf | path_traversal | jwt_unverified | sql | idor | log_secret | upload
     line: int
     direct: bool       # the request input is in the call itself
 
@@ -705,6 +705,61 @@ def _idor_hits(tree: ast.Module) -> list[Hit]:
     return candidates if checked else []
 
 
+_LOG_METHODS = {"debug", "info", "warning", "warn", "error", "critical", "exception", "log"}
+_SECRET_NAME = re.compile(r"(?i)^(?:\w*_)?(?:password|passwd|pwd|secret|api_?key|private_?key|client_secret)$")
+_LOGGER_NAME = re.compile(r"(?i)^(?:_?log|_?logger|logging|\w*_log(?:ger)?)$")
+
+
+def _secret_ref(node: ast.AST) -> bool:
+    name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
+    # UPPER_CASE names are constants: a route, a setting's name, an env var's name.
+    return bool(name and not name.isupper() and _SECRET_NAME.match(name))
+
+
+def _logged_secret_hits(tree: ast.Module) -> list[Hit]:
+    """`logger.info("admin password: %s", password)`, or the same in an f-string."""
+    hits = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _LOG_METHODS):
+            continue
+        owner = _dotted(node.func.value).split(".")[-1]
+        if not _LOGGER_NAME.match(owner):
+            continue
+        args = list(node.args)
+        values = args[1:] if args and isinstance(args[0], ast.Constant) else []
+        if args and isinstance(args[0], ast.JoinedStr):
+            values += [v.value for v in args[0].values if isinstance(v, ast.FormattedValue)]
+        if any(_secret_ref(v) for v in values):
+            hits.append(Hit("log_secret", node.lineno, True))
+    return hits
+
+
+_UPLOAD_ALLOW = re.compile(r"(?i)allowed_?(?:extensions|file|types)|whitelist|allowlist|\.endswith\(|splitext\([^)]*\)\[1\]\s*(?:not\s+)?in\b|imghdr|mimetypes\.guess|filetype\.|magic\.")
+
+
+def _upload_hits(tree: ast.Module, text: str) -> list[Hit]:
+    """
+    A route that saves `request.files[...]` under the client's file name and
+    extension, in a module that checks no extension. `secure_filename` strips
+    `../`, not `.html`.
+    """
+    if "request.files" not in text or _UPLOAD_ALLOW.search(text):
+        return []
+    hits = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or not _route_decorators(fn):
+            continue
+        src = ast.get_source_segment(text, fn) or ""
+        if "request.files" not in src or ".filename" not in src:
+            continue
+        for call in ast.walk(fn):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "save":
+                hits.append(Hit("upload", call.lineno, True))
+                break
+    return hits
+
+
 def scan_source(text: str) -> list[Hit]:
     try:
         tree = ast.parse(text)
@@ -716,6 +771,8 @@ def scan_source(text: str) -> list[Hit]:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             hits.extend(_scan_function(node, summaries=summaries))
     hits.extend(_idor_hits(tree))
+    hits.extend(_logged_secret_hits(tree))
+    hits.extend(_upload_hits(tree, text))
     # A module that verifies tokens somewhere uses unverified decodes to peek
     # (which issuer, which key, is it ours) before verifying. Only a module
     # that never verifies is reported.
@@ -768,6 +825,24 @@ _RULES = {
             "Scope the lookup to the caller (`WHERE id = ? AND user_id = ?`), or "
             "compare the record's owner to the signed-in user and return 404 when they "
             "differ, as the other routes in this file do."
+        ),
+    ),
+    "log_secret": (
+        "VX-LOG-SECRET", "Password or secret written to the log", "medium", 532,
+        "Logs are kept for months, copied to log services and read by people who "
+        "should never see a password: anyone with log access can sign in with it.", (
+            "Log that the secret was set, never its value. A one-time bootstrap password "
+            "belongs in a file only the operator can read."
+        ),
+    ),
+    "upload": (
+        "VX-PY-UPLOAD", "Upload stored with the extension the client chose", "high", 434,
+        "The uploaded file is saved under the client's own name and extension, and the "
+        "module never checks the extension. An `.html` or `.svg` file served back from "
+        "this site runs the uploader's script with the session of whoever opens it. "
+        "secure_filename() removes `../`, not the extension.", (
+            "Accept only the extensions the feature needs (an ALLOWED_EXTENSIONS set), "
+            "store under a generated name, and serve uploads with `as_attachment=True`."
         ),
     ),
     "jwt_unverified": (

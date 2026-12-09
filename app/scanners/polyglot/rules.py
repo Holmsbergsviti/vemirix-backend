@@ -390,6 +390,29 @@ RULES: tuple[Rule, ...] = (
         category="configuration", confidence="high",
     ),
     Rule(
+        "VX-JAVA-CSRF-OFF", JAVA, "CSRF protection switched off",
+        _r(r"\.csrf\s*\(\s*\)\s*\.\s*disable\s*\(|\.csrf\s*\(\s*(?:AbstractHttpConfigurer::disable|CsrfConfigurer::disable"
+           r"|\w+\s*->\s*\w+\.disable\s*\(\s*\))"),
+        "medium", 352,
+        "With session cookies and CSRF off, a page on any other site can submit forms "
+        "to this application as the signed-in user.",
+        "Keep CSRF on for cookie sessions (Spring Security's default); turn it off only "
+        "for stateless token APIs, and say so with SessionCreationPolicy.STATELESS.",
+        file_unless=_r(r"SessionCreationPolicy\.STATELESS|oauth2ResourceServer|\bjwt\s*\("),
+        category="configuration", confidence="high",
+    ),
+    Rule(
+        "VX-JS-UPLOAD", JS, "Upload stored with the extension the client chose",
+        _r(r"\b(?:cb|callback|done|next)\s*\(\s*null\s*,[^\n;]*\bfile\.originalname\b"),
+        "high", 434,
+        "multer stores the file under the client's own extension and nothing filters "
+        "it: an `.html` or `.svg` served back from this origin runs the uploader's "
+        "script with the viewer's session.",
+        "Add a fileFilter that accepts only the types the feature needs, store under a "
+        "generated name, and serve uploads with Content-Disposition: attachment.",
+        file_unless=_r(r"\bfileFilter\b|\bmimetype\b|\ballowed\w*\b|\bALLOWED_\w+"),
+    ),
+    Rule(
         "VX-JAVA-CIPHER", JAVA, "Weak cipher or ECB mode",
         _r(r"\bCipher\.getInstance\s*\(\s*\"(?:DES|DESede|RC2|RC4|Blowfish|AES)(?:/ECB[^\"]*)?\""),
         "medium", 327,
@@ -406,7 +429,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "VX-JAVA-SSRF", JAVA, "Outbound request to a customer-supplied URL",
-        _r(r"\bnew\s+URL\s*\(|\bURI\.create\s*\(|\.(?:getForObject|getForEntity|postForObject|postForEntity|exchange)\s*\("),
+        _r(r"\bnew\s+URL\s*\(|\bHttpRequest\.newBuilder\s*\(|\.uri\s*\(\s*URI\.create\s*\(|\.(?:getForObject|getForEntity|postForObject|postForEntity|exchange)\s*\("),
         "high", 918,
         "The server fetches whatever address the customer names, including internal "
         "services and the cloud metadata endpoint.",
@@ -432,10 +455,25 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "VX-JAVA-REDIRECT", JAVA, "Redirect to a customer-supplied location",
-        _r(r"\.sendRedirect\s*\(|\"redirect:\"\s*\+"),
+        _r(r"\.sendRedirect\s*\(|\"redirect:\"\s*\+|\.location\s*\(\s*(?:URI\.create|new\s+URI)\s*\("),
         "medium", 601,
         "An open redirect lends the service's domain to phishing links.",
         _REDIRECT_FIX, when="tainted",
+    ),
+
+    Rule(
+        "VX-LOG-SECRET", ALL, "Password or secret written to the log",
+        _r(r"\b(?:log|logger|LOG|LOGGER|console|Log|_logger|_log)\.(?:info|warn|warning|error|debug|trace|fatal|log|Information|Warning|Debug)\s*\("
+           r"\s*(?:\"[^\"]*\"|'[^']*'|`[^`]*`)\s*(?:,|\+)[^;]*?"
+           r"\b(?:\w*[Pp]assword|passwd|\w*[Pp]asswd|plainText[Pp]wd|\w*[Ss]ecret|apiKey|api_key|privateKey)\b"
+           r"(?!\s*\.\s*(?:length|size|isEmpty|isBlank)\b|\s*\(|[\w$])"),
+        "medium", 532,
+        "Logs are kept for months, copied to log services and read by people who "
+        "should never see a password: anyone with log access can sign in with it.",
+        "Log that the secret was set, never its value. A one-time bootstrap password "
+        "belongs in a file only the operator can read, or in an environment variable "
+        "the operator sets.",
+        confidence="high",
     ),
 
     # ── Ruby ────────────────────────────────────────────────────────────────
