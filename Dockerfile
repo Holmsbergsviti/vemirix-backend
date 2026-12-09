@@ -8,6 +8,19 @@
 # API:     docker run -e WORKER_MODE=false vemirix-backend
 # Worker:  docker run -e WORKER_MODE=true  vemirix-backend
 
+# ── ArchLens (architecture map + logic checks), pinned to one commit ─────────
+# Runs on every scan; see app/scanners/architecture. To move to a newer
+# ArchLens, change ARCHLENS_REF here (CI reads the same line).
+FROM node:22-bookworm-slim AS archlens
+ARG ARCHLENS_REF=cf25a8a8c1b932d9686acded424c92ebed291aa0a71d6cc505e751d287f32af5
+ADD https://codeload.github.com/Holmsbergsviti/ArchLens/tar.gz/${ARCHLENS_REF} /tmp/archlens.tar.gz
+RUN mkdir -p /opt/archlens && \
+    tar -xzf /tmp/archlens.tar.gz -C /opt/archlens --strip-components=1 && \
+    cd /opt/archlens && \
+    # Exact versions from its package-lock, integrity-checked; no install scripts.
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund && \
+    rm -rf /opt/archlens/docs /opt/archlens/fixtures /opt/archlens/test /tmp/archlens.tar.gz
+
 FROM python:3.12-slim AS base
 
 # System dependencies for WeasyPrint (PDF) + git (repo cloning)
@@ -28,6 +41,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         fonts-dejavu-core \
         # Repo cloning
         git \
+        # ArchLens (architecture map) runs on Node
+        nodejs \
         # Build tools (needed for some Python packages)
         gcc \
         curl \
@@ -57,6 +72,9 @@ COPY --chown=vemirix:vemirix . .
 
 # The app itself; its dependencies are already installed from the lock.
 RUN pip install --no-cache-dir --no-deps -e .
+
+# ArchLens, read-only for the app user
+COPY --from=archlens /opt/archlens /opt/archlens
 
 # Create clone sandbox dir with correct ownership
 RUN mkdir -p /tmp/vemirix-clones && chown vemirix:vemirix /tmp/vemirix-clones

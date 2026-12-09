@@ -92,6 +92,7 @@ _CATEGORY_LABELS = {
     "dependencies": "Vulnerable dependencies",
     "sast": "Code weaknesses",
     "configuration": "Configuration",
+    "logic": "Business logic",
     "auth": "Authentication",
     "other": "Other",
 }

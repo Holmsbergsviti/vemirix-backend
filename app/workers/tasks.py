@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -28,7 +29,9 @@ from app.db.base import new_uuid
 from app.db.session import AsyncSessionLocal
 from app.models.finding import Finding
 from app.models.repo import Repo
+from app.models.scan_architecture import ScanArchitecture
 from app.models.scan_job import ScanJob, ScanStatus
+from app.scanners.architecture import ArchitectureScanner, pin_index
 from app.scanners.base import IgnoreRules
 from app.scanners.history import GitHistorySecretsScanner
 from app.scanners.normalize import CanonicalFinding, normalize
@@ -47,15 +50,27 @@ def _file_scanner_classes(mode) -> list:
     classes = [SecretsScanner, DepsScanner]
     if mode.sast:
         classes.append(SASTScanner)
+    # ArchLens runs in every mode: every scan has an architecture map, with
+    # its logic findings and everything else pinned onto it.
+    classes.append(ArchitectureScanner)
     return classes
 
 
-def _run_scanners(scanner_classes: list, clone_dir: Path, ignore) -> list:
-    """Run each scanner over a checkout, skipping any that fail."""
+def _run_scanners(
+    scanner_classes: list, clone_dir: Path, ignore, ran: dict | None = None,
+) -> list:
+    """
+    Run each scanner over a checkout, skipping any that fail. `ran`, when
+    given, receives each scanner instance by name (the architecture scanner
+    keeps its model there).
+    """
     raw: list = []
     for scanner_cls in scanner_classes:
         try:
-            raw.extend(scanner_cls(clone_dir, ignore=ignore).scan())
+            scanner = scanner_cls(clone_dir, ignore=ignore)
+            if ran is not None:
+                ran[scanner_cls.name] = scanner
+            raw.extend(scanner.scan())
             logger.info("Scanner complete", scanner=scanner_cls.name, count=len(raw))
         except Exception as e:
             logger.warning("Scanner failed", scanner=scanner_cls.name, error=str(e))
@@ -407,7 +422,10 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # every scanner honours exactly the same exclusions.
             ignore = IgnoreRules.for_repo(clone_dir)
             scanners = _file_scanner_classes(mode)
-            raw_findings = _run_scanners(scanners, clone_dir, ignore)
+            ran: dict = {}
+            raw_findings = _run_scanners(scanners, clone_dir, ignore, ran=ran)
+            arch = ran.get(ArchitectureScanner.name)
+            arch_model = arch.model if arch is not None else None
 
             # Credentials removed from the code but still in old commits. The
             # tree scan's results say which values are still present, so those
@@ -481,6 +499,15 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                 logger.info("Scan cancelled", job_id=scan_job_id, stage="ai")
                 return
 
+            # The architecture map, and where each finding sits on it.
+            pin = pin_index(arch_model)
+            if arch_model:
+                db.add(ScanArchitecture(
+                    scan_job_id=job.id,
+                    archlens_version=str((arch_model.get("meta") or {}).get("version") or "")[:50] or None,
+                    model=json.dumps(arch_model),
+                ))
+
             # Store findings in DB: all of them, including ones triage
             # dismissed, which stay visible with the agent's reason.
             for cf in analysis.findings:
@@ -509,6 +536,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
                     agent_reported=cf.agent_reported,
                     ai_explanation=expl.why_it_matters if expl else None,
                     ai_fix_step=expl.developer_context if expl else None,
+                    arch_node_id=pin(cf.file_path, cf.line_start),
                 )
                 db.add(finding)
 

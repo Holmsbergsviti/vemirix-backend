@@ -139,6 +139,14 @@ class Settings(BaseSettings):
     clone_base_dir: str = str(Path(tempfile.gettempdir()) / "vemirix-clones")
     max_concurrent_scans_per_workspace: int = 3
 
+    # ── Architecture map (ArchLens) ────────────────────────────────────────
+    # ArchLens runs on every scan. The Docker image installs Node and a pinned
+    # ArchLens at /opt/archlens; without them scans still run, with no map.
+    archlens_dir: str = "/opt/archlens"
+    archlens_node: str = "node"
+    archlens_timeout_seconds: int = 180
+    archlens_max_memory_mb: int = 1024
+
     # ── Live (active DAST) scanning ────────────────────────────────────────
     # The kill switch for Live mode. Off by default: active probing of a
     # running site is opt-in per server. Setting it back to false halts every

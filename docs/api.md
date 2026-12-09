@@ -547,6 +547,23 @@ The repository's dismissals, newest first:
 ### `DELETE /workspaces/{workspace_id}/repos/{repo_id}/dismissals/{id}`
 Stop applying a dismissal to future scans. Past scans are unchanged. `204`.
 
+### `GET /scans/{scan_id}/architecture`
+
+The architecture map ArchLens built for the scan. 404 when the scan has none
+(ArchLens did not run or failed).
+
+```json
+{ "scan_id": "...", "archlens_version": "1.0.0",
+  "model": { "meta": {}, "services": [], "groups": [], "nodes": [], "links": [],
+             "flows": [], "findings": [], "rules": {} } }
+```
+
+`model` is ArchLens's own model with every path relative to the repository
+(`services[].root` is the service's folder, `""` for the root). Each finding
+from `GET /scans/{scan_id}/findings` carries `arch_node_id`: the component
+(`"svc:OrderService"`, contains `:`) or service (`"svc"`) it sits on, or
+`null`. Logic findings have category `logic`.
+
 ### `GET /scans/{scan_id}/report`
 Download the PDF security report.
 

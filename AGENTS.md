@@ -60,7 +60,7 @@ CI runs exactly these three. All must pass before merging.
 | `app/api/v1/endpoints/` | HTTP routes (thin; logic in services) |
 | `app/services/` | business logic, access checks |
 | `app/workers/tasks.py` | the scan pipeline |
-| `app/scanners/` | secrets, deps, SAST (python + polyglot), history, web |
+| `app/scanners/` | secrets, deps, SAST (python + polyglot), history, web, architecture (ArchLens, Node subprocess) |
 | `app/core/modes.py`, `plans.py` | scan modes and plan budgets |
 | `app/ai/` | providers, triage agent, summaries |
 | `app/mcp/` | MCP server for outside agents (`oauth.py`: sign-in for connectors) |
