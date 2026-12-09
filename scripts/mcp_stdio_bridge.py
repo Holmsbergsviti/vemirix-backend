@@ -21,11 +21,22 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _url_ok(url: str) -> bool:
+    """https anywhere, plain http only to this machine; never file: or other schemes."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https":
+        return bool(parts.hostname)
+    return parts.scheme == "http" and parts.hostname in _LOCAL_HOSTS
 
 
 def _post(url: str, key: str, line: str) -> str | None:
-    req = urllib.request.Request(  # noqa: S310 -- URL is the operator's own config
+    req = urllib.request.Request(  # noqa: S310 -- scheme checked by _url_ok()
         url,
         data=line.encode(),
         method="POST",
@@ -36,7 +47,7 @@ def _post(url: str, key: str, line: str) -> str | None:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
+        with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 -- scheme checked by _url_ok()
             body = resp.read().decode()
             return body or None
     except urllib.error.HTTPError as exc:
@@ -61,6 +72,13 @@ def main() -> int:
     key = os.environ.get("VEMIRIX_API_KEY", "").strip()
     if not url or not key:
         print("Set VEMIRIX_MCP_URL and VEMIRIX_API_KEY.", file=sys.stderr)
+        return 2
+    if not _url_ok(url):
+        print(
+            "VEMIRIX_MCP_URL must be an https:// URL (http:// only for localhost): "
+            "the API key is sent with every request.",
+            file=sys.stderr,
+        )
         return 2
     for line in sys.stdin:
         line = line.strip()

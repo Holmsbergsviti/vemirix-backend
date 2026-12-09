@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -330,6 +331,32 @@ def describe_reach(model: dict[str, Any] | None, file_path: str | None, line: in
     return f"In {name} ({kind}). Reached from " + "; ".join(parts) + "."
 
 
+# A real outside system is a host ("api.github.com"), a configured service
+# ("payment-service") or a store ("PostgreSQL · app"). Anything with code
+# punctuation in it is an expression ArchLens could not resolve.
+_EXTERNAL_NAME = re.compile(r"^[\w][\w.\- ·:/]*$")
+_RUNTIME_URL = "other HTTP endpoints (URL set at runtime)"
+
+
+def _external_systems(ext: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Outside systems for a reader: named ones first, unresolved URLs folded into one line."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    runtime = False
+    for n in ext:
+        name = str(n.get("label") or n.get("name") or "").strip()
+        if name in ("", "external-api") or not _EXTERNAL_NAME.match(name):
+            runtime = runtime or n.get("kind") == "external"
+            continue
+        if name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        out.append({"name": name, "kind": n.get("kind")})
+    if runtime:
+        out.append({"name": _RUNTIME_URL, "kind": "external"})
+    return out
+
+
 def summary(model: dict[str, Any], node_findings: dict[str, int] | None = None) -> dict[str, Any]:
     """A compact digest of the map: services, entry points, outside systems, busiest components."""
     nodes = model.get("nodes") or []
@@ -357,8 +384,6 @@ def summary(model: dict[str, Any], node_findings: dict[str, int] | None = None) 
         "components": len(comps),
         "unused_components": sum(1 for n in comps if n.get("unused")),
         "entry_points": entries,
-        "external": [
-            {"name": n.get("label") or n.get("name"), "kind": n.get("kind")} for n in ext
-        ],
+        "external": _external_systems(ext),
         "components_with_findings": [c for c in hot if c["findings"]][:15],
     }

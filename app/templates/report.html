@@ -79,7 +79,7 @@
   <thead><tr><th style="width:22mm">Worst</th><th>Type</th><th class="num">Count</th></tr></thead>
   <tbody>
   {% for row in by_type %}
-  <tr><td><span class="sev sev-{{ row.worst }}">{{ row.worst }}</span></td><td>{{ row.label }}</td><td class="num"><strong>{{ row.count }}</strong></td></tr>
+  <tr><td><span class="sev sev-{{ row.worst }}">{{ row.worst }}</span></td><td>{{ row.label }}</td><td class="num">{% if row.counts|length > 1 %}<span class="small">{% for sev, n in row.counts %}<span class="count-{{ sev }}">{{ n }} {{ sev }}</span>{% if not loop.last %}, {% endif %}{% endfor %}</span> &nbsp;{% endif %}<strong>{{ row.count }}</strong></td></tr>
   {% endfor %}
   </tbody>
 </table>
@@ -116,7 +116,9 @@
 {% endif %}
 
 <!-- ═══ Summary and project ═════════════════════════════════════════════ -->
-<section class="new-page">
+{# Flows on after the index rather than forcing a page: a forced break left a
+   near-empty page whenever the index ran a few rows past page 1. #}
+<section class="flow-section">
   <h2>Summary</h2>
   {% if executive_summary and executive_summary.overview %}
   <p>{{ executive_summary.overview }}</p>

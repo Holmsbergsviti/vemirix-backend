@@ -227,11 +227,17 @@ def _by_type(findings: list) -> list[dict]:
     for f in findings:
         row = rows.setdefault(f.category, {
             "label": _CATEGORY_LABELS.get(f.category, f.category.capitalize()),
-            "worst": f.severity, "count": 0,
+            "worst": f.severity, "count": 0, "_by_sev": Counter(),
         })
         row["count"] += 1
+        row["_by_sev"][f.severity] += 1
         if rank.get(f.severity, 9) < rank.get(row["worst"], 9):
             row["worst"] = f.severity
+    for row in rows.values():
+        # The split, worst first, so "Exposed secrets: high, 27" does not read as
+        # 27 high when 25 of them are low.
+        by_sev = row.pop("_by_sev")
+        row["counts"] = [(s, by_sev[s]) for s in _SEVERITIES if by_sev[s]]
     return sorted(rows.values(), key=lambda r: (rank.get(r["worst"], 9), -r["count"]))
 
 

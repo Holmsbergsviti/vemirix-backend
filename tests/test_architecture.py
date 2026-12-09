@@ -280,3 +280,18 @@ async def test_another_workspace_cannot_read_the_map(client: AsyncClient, auth_h
     resp = await client.get(f"/api/v1/scans/{job.id}/architecture", headers=auth_headers)
     assert resp.status_code in (403, 404)
     assert "model" not in resp.text
+
+
+def test_summary_lists_real_outside_systems_only():
+    from app.scanners.architecture import summary
+
+    model = {"nodes": [
+        {"id": "a", "category": "external", "kind": "database", "name": "PostgreSQL · app"},
+        {"id": "b", "category": "external", "kind": "external", "name": "api.github.com"},
+        {"id": "c", "category": "external", "kind": "external", "name": 'query-param(req, "url")'},
+        {"id": "d", "category": "external", "kind": "external", "name": "external-api"},
+        {"id": "e", "category": "external", "kind": "external", "name": 'args["url"]'},
+        {"id": "f", "category": "external", "kind": "external", "name": "api.github.com"},
+    ]}
+    names = [e["name"] for e in summary(model)["external"]]
+    assert names == ["PostgreSQL · app", "api.github.com", "other HTTP endpoints (URL set at runtime)"]

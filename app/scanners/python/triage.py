@@ -14,6 +14,11 @@ real code they are mostly noise:
 - B313-B320 (XML parsers). XXE needs an attacker to supply the document.
   Parsing a file whose path is fixed in the code -- the service's own config,
   baked into the image -- gives nobody that chance.
+- B506 (`yaml.load`). Unsafe only with a loader that builds objects. Bandit
+  accepts `Loader=yaml.SafeLoader` but not the common "C loader if built"
+  form, `getattr(yaml, "CSafeLoader", yaml.SafeLoader)`, which is just as safe.
+- B310 (`urlopen`). The risk is a `file:` or custom scheme. A module that
+  checks the URL's scheme against http/https before opening it has closed it.
 
 `drop_reason()` reads the source around the finding and says why it should be
 dropped, or returns None to keep it. When the source cannot be read or parsed
@@ -193,9 +198,88 @@ def _xml_reason(tree: ast.Module, line: int) -> str | None:
     return None
 
 
+# ── yaml.load with a safe loader (B506) ─────────────────────────────────────
+
+_SAFE_LOADERS = frozenset({"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"})
+
+
+def _loader_is_safe(node: ast.AST) -> bool:
+    """Every loader the expression can evaluate to is a safe one."""
+    named: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Attribute):
+            named.add(n.attr)
+        elif isinstance(n, ast.Name):
+            named.add(n.id)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            named.add(n.value)
+    # getattr(yaml, "CSafeLoader", yaml.SafeLoader): the call and module names
+    # are not loaders; everything else must be.
+    loaders = {x for x in named if x.endswith("Loader")}
+    others = named - loaders - {"getattr", "yaml"}
+    return bool(loaders) and loaders <= _SAFE_LOADERS and not others
+
+
+def _yaml_reason(tree: ast.Module, line: int) -> str | None:
+    loads = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and n.lineno <= line <= (n.end_lineno or n.lineno)
+        and _call_name(n) in {"load", "load_all"}
+    ]
+    if not loads:
+        return None
+    for call in loads:
+        loader = next((k.value for k in call.keywords if k.arg == "Loader"), None)
+        if loader is None and len(call.args) > 1:
+            loader = call.args[1]
+        if loader is None or not _loader_is_safe(loader):
+            return None
+    return "yaml.load is given a safe loader (SafeLoader/CSafeLoader), which builds no objects"
+
+
+# ── urlopen behind a scheme check (B310) ────────────────────────────────────
+
+_WEB_SCHEMES = frozenset({"http", "https", "http://", "https://"})
+
+
+def _web_literals(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and node.value.lower() in _WEB_SCHEMES
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return bool(node.elts) and all(_web_literals(e) for e in node.elts)
+    return False
+
+
+def _checks_scheme(tree: ast.Module) -> bool:
+    """The module compares a URL's scheme with http/https (or tests its prefix)."""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Compare):
+            sides = [n.left, *n.comparators]
+            if any(isinstance(x, ast.Attribute) and x.attr == "scheme" for x in sides) and any(
+                _web_literals(x) for x in sides
+            ):
+                return True
+        elif isinstance(n, ast.Call) and _call_name(n) == "startswith" and n.args:
+            if _web_literals(n.args[0]):
+                return True
+    return False
+
+
+def _urlopen_reason(tree: ast.Module) -> str | None:
+    if _checks_scheme(tree):
+        return (
+            "the module checks the URL scheme against http/https, so file: and "
+            "custom schemes are refused before urlopen runs"
+        )
+    return None
+
+
 def drop_reason(test_id: str, file_path: str, line: int | None) -> str | None:
     """Why a Bandit finding is noise, or None to keep it."""
-    if not line or (test_id != "B311" and test_id not in _XML_PARSE_TESTS):
+    if not line or (
+        test_id not in {"B311", "B506", "B310"} and test_id not in _XML_PARSE_TESTS
+    ):
         return None
     parsed = _parse(file_path)
     if parsed is None:
@@ -203,6 +287,10 @@ def drop_reason(test_id: str, file_path: str, line: int | None) -> str | None:
     tree, lines = parsed
     if test_id == "B311":
         return _random_reason(tree, lines, line)
+    if test_id == "B506":
+        return _yaml_reason(tree, line)
+    if test_id == "B310":
+        return _urlopen_reason(tree)
     return _xml_reason(tree, line)
 
 

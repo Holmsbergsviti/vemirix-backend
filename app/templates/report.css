@@ -84,6 +84,8 @@ code, .mono {
 
 section { margin-bottom: 18pt; }
 .new-page { break-before: page; page-break-before: always; }
+.flow-section { margin-top: 18pt; }
+.flow-section > h2:first-child { break-before: avoid; }
 
 /* ── Cover band and summary tiles (first page) ─────────────────────────── */
 
