@@ -554,6 +554,24 @@ Categories: `secrets` | `dependencies` | `sast` | `configuration` | `auth` | `ot
 > `FindingOut` does not currently return them. They surface when the finding
 > lifecycle work lands (`ROADMAP.md`, v1.x).
 
+### `GET /scans/{scan_id}/compare?against={scan_id}`
+What changed since an earlier scan. The baseline is `against` (a finished scan
+of the **same repository**) or, by default, the previous finished scan of the
+same branch.
+
+```json
+{
+  "scan": { "...": "ScanJob" }, "baseline": { "...": "ScanJob or null" },
+  "new": [ { "...": "Finding" } ], "fixed": [ { "...": "Finding" } ],
+  "unchanged": 12, "score_delta": -25
+}
+```
+Findings are matched by `fingerprint`; dismissed findings count in neither
+list. With no baseline every finding is `new`. `score_delta` is null without a
+baseline, and only meaningful when both scans share a `score_version`.
+`422` if either scan is unfinished or they are the same; `404` for a scan of
+another repository.
+
 ### `POST /scans/{scan_id}/findings/{finding_id}/dismiss`
 Dismiss a finding as `false_positive` (the scanner is wrong) or
 `accepted_risk` (it is right and the team accepts it).
