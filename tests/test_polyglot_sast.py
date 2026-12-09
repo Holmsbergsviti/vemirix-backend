@@ -337,96 +337,249 @@ def test_secret_fallback_is_reported_and_a_guard_clears_it():
     assert scanner.scan_source("SECRET_KEY = os.environ.get('SECRET_KEY', 'insecure')", "python", "s.py")
 
 
-# ── Eventdesk report (Dec 2026): multi-line JavaScript checks ────────────────
+# ── Redirects that cannot leave the site ─────────────────────────────────────
 
-def _js(code: str) -> list[str]:
-    return _scan(code, "javascript", "src/lib/x.js")
-
-
-def test_recursive_merge_into_destination_is_prototype_pollution():
-    merge = (
-        "function merge(t, s) {\n"
-        "  for (const k of Object.keys(s)) {\n"
-        "    if (typeof s[k] === 'object') { t[k] = t[k] || {}; merge(t[k], s[k]); }\n"
-        "    else t[k] = s[k];\n"
-        "  }\n"
-        "  return t;\n"
-        "}\n"
-    )
-    assert "VX-JS-PROTO" in _js(merge)
-    guarded = merge.replace("  for (", "  if (s.__proto__) return t;\n  for (")
-    assert "VX-JS-PROTO" not in _js(guarded)
-    clone = (
-        "function clone(v) {\n"
-        "  const out = {};\n"
-        "  for (const k of Object.keys(v)) out[k] = clone(v[k]);\n"
-        "  return out;\n"
-        "}\n"
-    )
-    assert "VX-JS-PROTO" not in _js(clone)
+def test_redirect_to_fixed_relative_path_is_not_reported():
+    code = "router.post('/c', (req, res) => {\n  res.redirect(`/events/${req.params.slug}#c`);\n});"
+    assert "VX-JS-REDIRECT" not in _scan(code, "javascript")
 
 
-def test_markup_around_unescaped_capture_is_xss():
-    raw = "function md(t) {\n  return String(t).replace(/\\*(.+?)\\*/g, '<em>$1</em>');\n}\n"
-    assert "VX-JS-HTMLGEN" in _js(raw)
-    escaped = "function md(t) {\n  return escapeHtml(t).replace(/\\*(.+?)\\*/g, '<em>$1</em>');\n}\n"
-    assert "VX-JS-HTMLGEN" not in _js(escaped)
+def test_redirect_to_slash_plus_input_is_still_reported():
+    # `"/" + "/evil.test"` is `//evil.test`, another host.
+    code = "app.get('/r', (req, res) => {\n  res.redirect('/' + req.query.to);\n});"
+    assert "VX-JS-REDIRECT" in _scan(code, "javascript")
 
 
-@pytest.mark.parametrize(("regex", "found"), [
-    ("/^([a-z0-9_.+-]+)*@x\\.com$/", True),
-    ("/^(\\d+\\s?)+$/", True),
-    ("new RegExp('^(\\\\w+)+$')", True),
-    ("/^[a-z0-9]+(?:-[a-z0-9]+)*$/", False),
-    ("/^\\d{4}-\\d{2}-\\d{2}$/", False),
-    ("/([0-9]+)#/", False),
+def test_redirect_through_repository_validator_is_not_reported():
+    code = "\n".join([
+        "function safeNext(v) {",
+        "  if (!v.startsWith('/') || v.startsWith('//')) return '/';",
+        "  return v;",
+        "}",
+        "app.post('/login', (req, res) => {",
+        "  const next = safeNext(req.body.next);",
+        "  res.redirect(next);",
+        "});",
+        "app.post('/logout', (req, res) => {",
+        "  const target = req.body.next;",
+        "  res.redirect(target);",
+        "});",
+    ])
+    hits = PolyglotSASTScanner(Path("."), ignore=IgnoreRules()).scan_text(code, "javascript", "auth.js")
+    assert [(f.extra["test_id"], f.line_start) for f in hits] == [("VX-JS-REDIRECT", 11)]
+
+
+# ── SQL placeholders and allow-lists ─────────────────────────────────────────
+
+def test_placeholder_list_is_not_sql_injection():
+    code = "\n".join([
+        "const marks = ids.map(() => '?').join(', ');",
+        "db.prepare(`SELECT * FROM t WHERE id IN (${marks})`).all(...ids);",
+    ])
+    assert "VX-SQL" not in _scan(code, "javascript")
+
+
+def test_allow_listed_column_fragment_is_not_sql_injection():
+    code = "\n".join([
+        "const cols = Object.keys(input).filter((k) => ALLOWED.includes(k));",
+        "const sets = cols.map((k) => `${k} = ?`).join(', ');",
+        "db.prepare(`UPDATE users SET ${sets} WHERE id = ?`).run(...vals, id);",
+    ])
+    assert "VX-SQL" not in _scan(code, "javascript")
+
+
+def test_unfiltered_column_fragment_is_still_sql_injection():
+    code = "\n".join([
+        "const cols = Object.keys(input);",
+        "const sets = cols.map((k) => `${k} = ?`).join(', ');",
+        "db.prepare(`UPDATE users SET ${sets} WHERE id = ?`).run(...vals, id);",
+    ])
+    assert "VX-SQL" in _scan(code, "javascript")
+
+
+# ── New detectors ────────────────────────────────────────────────────────────
+
+def test_jwt_algorithm_from_token_header():
+    decoded = "const header = JSON.parse(atob(parts[0]));\nconst ok = verifySig(header.alg, data, sig);"
+    written = "const header = { alg: 'HS256' };\nconst sig = sign(header.alg, data);"
+    assert "VX-JWT-ALG-HEADER" in _scan(decoded, "javascript")
+    assert "VX-JWT-ALG-HEADER" not in _scan(written, "javascript")
+    assert "VX-JWT-ALG-HEADER" not in _scan("if (header.alg !== 'HS256') throw new Error('alg');", "javascript")
+
+
+def test_jwt_public_key_without_algorithms():
+    assert "VX-JS-JWT-KEYALG" in _scan("jwt.verify(token, publicKey);", "javascript")
+    assert "VX-JS-JWT-KEYALG" not in _scan("jwt.verify(token, publicKey, { algorithms: ['RS256'] });", "javascript")
+    assert "VX-JS-JWT-KEYALG" not in _scan("jwt.verify(token, publicKey, {\n  algorithms: ['RS256'],\n});", "javascript")
+    assert "VX-JS-JWT-MIXED" in _scan("jwt.verify(t, k, { algorithms: ['HS256', 'RS256'] });", "javascript")
+
+
+@pytest.mark.parametrize("line", [
+    "const keys = Object.keys(req.body);",
+    "await User.create(req.body);",
+    "Object.assign(user, req.body);",
+    "await User.findByIdAndUpdate(id, req.body);",
+    "await repo.update({ ...req.body }, { where: { id } });",
 ])
-def test_nested_quantifier_is_redos(regex, found):
-    assert ("VX-JS-REDOS" in _js(f"const RE = {regex};\n")) is found
+def test_mass_assignment(line):
+    assert "VX-JS-MASS" in _scan(line, "javascript")
 
 
-def test_token_header_choosing_its_algorithm():
+@pytest.mark.parametrize("line", [
+    "if (Object.keys(req.body).length === 0) return res.sendStatus(400);",
+    "await User.create(_.pick(req.body, ['name', 'bio']));",
+])
+def test_mass_assignment_safe_forms(line):
+    assert "VX-JS-MASS" not in _scan(line, "javascript")
+
+
+def test_prototype_pollution_through_repository_merge():
+    code = "\n".join([
+        "function merge(target, source) {",
+        "  for (const key of Object.keys(source)) {",
+        "    if (typeof source[key] === 'object') merge(target[key] = target[key] || {}, source[key]);",
+        "    else target[key] = source[key];",
+        "  }",
+        "  return target;",
+        "}",
+        "app.post('/prefs', (req, res) => res.json(merge(prefs, req.body)));",
+        "app.post('/defaults', (req, res) => res.json(merge(prefs, DEFAULTS)));",
+    ])
+    hits = PolyglotSASTScanner(Path("."), ignore=IgnoreRules()).scan_text(code, "javascript", "a.js")
+    assert [(f.extra["test_id"], f.line_start) for f in hits] == [("VX-JS-PROTO-MERGE", 8)]
+
+
+def test_guarded_merge_is_not_reported():
+    code = "\n".join([
+        "function merge(target, source) {",
+        "  for (const key of Object.keys(source)) {",
+        "    if (key === '__proto__' || key === 'constructor') continue;",
+        "    if (typeof source[key] === 'object') merge(target[key] = target[key] || {}, source[key]);",
+        "    else target[key] = source[key];",
+        "  }",
+        "}",
+        "app.post('/prefs', (req, res) => res.json(merge(prefs, req.body)));",
+    ])
+    assert "VX-JS-PROTO-MERGE" not in _scan(code, "javascript")
+
+
+def test_lodash_merge_of_request_input():
+    assert "VX-JS-PROTO" in _scan("_.merge(config, req.body);", "javascript")
+    assert "VX-JS-PROTO" not in _scan("_.merge(config, DEFAULTS);", "javascript")
+
+
+@pytest.mark.parametrize("regex", [
+    r"^([a-zA-Z0-9_.+-]+)*@example\.com$",
+    r"^(\d+\s?)+$",
+    r"^(a+)+$",
+    r"^(\w|\d)+$",
+    r"^(a[a-z]+)*$",
+])
+def test_redos_nested_quantifiers(regex):
+    from app.scanners.polyglot.structure import nested_quantifier
+    assert nested_quantifier(regex)
+
+
+@pytest.mark.parametrize("regex", [
+    r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+    r"^(\d+\.)*\d+$",
+    r"^\d{4}-\d{2}-\d{2}$",
+    r"^(\w+\s)*\w+$",
+    r"^(?>a+)+$",
+    r"^(a++)+$",
+])
+def test_redos_linear_patterns(regex):
+    from app.scanners.polyglot.structure import nested_quantifier
+    assert nested_quantifier(regex) is None
+
+
+def test_redos_found_in_each_language():
+    assert "VX-REDOS" in _scan("const RE = /^(a+)+$/;", "javascript")
+    assert "VX-REDOS" in _scan('Pattern p = Pattern.compile("^(\\\\w+\\\\s?)+$");', "java")
+    assert "VX-REDOS" in _scan("if (preg_match('/^(a+)+$/', $s)) {}", "php")
+    assert "VX-REDOS" not in _scan('re := regexp.MustCompile(`^(a+)+$`)', "go")
+
+
+def test_template_raw_output_resolved_against_bindings(tmp_path):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "views").mkdir()
+    (tmp_path / "lib" / "fmt.js").write_text("\n".join([
+        "const esc = (s) => String(s).replace(/[&<>\"']/g, (c) => `&#${c.charCodeAt(0)};`);",
+        "function safeHtml(t) { return esc(t).split('\\n').map((p) => `<p>${p}</p>`).join(''); }",
+        "function richHtml(t) { return String(t).replace(/\\*(.+?)\\*/g, '<b>$1</b>'); }",
+        "module.exports = { safeHtml, richHtml };",
+    ]))
+    (tmp_path / "app.js").write_text("\n".join([
+        "app.get('/p', (req, res) => res.render('page', {",
+        "  intro: safeHtml(page.intro),",
+        "  review: richHtml(page.review),",
+        "  echo: req.query.q,",
+        "}));",
+    ]))
+    (tmp_path / "views" / "page.ejs").write_text(
+        "<%- include('header') %>\n<%- intro %>\n<%- review %>\n<%- echo %>\n<%= echo %>\n"
+    )
+    hits = PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan()
+    raw = sorted(f.line_start for f in hits if f.extra["test_id"] == "VX-JS-XSS-TEMPLATE")
+    assert raw == [3, 4]
+
+
+# ── Second eventdesk-shaped case: other spellings of the same bugs ───────────
+
+def test_token_header_named_head_picks_the_algorithm():
     code = (
-        "const crypto = require('crypto');\n"
-        "function verify(t) {\n"
-        "  const [h, p, s] = t.split('.');\n"
-        "  const header = JSON.parse(Buffer.from(h, 'base64url'));\n"
-        "  const want = sign(header.alg, `${h}.${p}`);\n"
-        "  return crypto.timingSafeEqual(Buffer.from(s), Buffer.from(want));\n"
+        "function check(t) {\n"
+        "  const [h, p] = t.split('.');\n"
+        "  const head = JSON.parse(Buffer.from(h, 'base64url'));\n"
+        "  return mac(head.alg, `${h}.${p}`);\n"
+        "}\n"
+        "function issue(c) {\n"
+        "  const head = { alg: 'HS256' };\n"
+        "  return mac(head.alg, c);\n"
         "}\n"
     )
-    assert "VX-JS-JWT-ALG" in _js(code)
-    pinned = code.replace("  const want", "  if (header.alg !== 'HS256') throw new Error('alg');\n  const want")
-    assert "VX-JS-JWT-ALG" not in _js(pinned)
+    hits = [(f.extra["test_id"], f.line_start) for f in PolyglotSASTScanner(Path("."), ignore=IgnoreRules())
+            .scan_text(code, "javascript", "src/t.js")]
+    assert ("VX-JWT-ALG-HEADER", 4) in hits
+    assert ("VX-JWT-ALG-HEADER", 8) not in hits
 
 
-def test_mass_assignment_versus_allow_list_and_placeholders():
+def test_body_keys_filtered_by_constant_allow_list_are_not_mass_assignment():
     code = (
-        "const cols = columnsOf('users');\n"
-        "const keys = Object.keys(req.body).filter((k) => cols.includes(k));\n"
-        "const sets = keys.map((k) => `${k} = ?`).join(', ');\n"
-        "db.prepare(`UPDATE users SET ${sets} WHERE id = ?`).run(...vals);\n"
-        "const keys2 = Object.keys(req.body).filter((k) => EDITABLE.includes(k));\n"
-        "const sets2 = keys2.map((k) => `${k} = ?`).join(', ');\n"
-        "db.prepare(`UPDATE users SET ${sets2} WHERE id = ?`).run(...vals);\n"
-        "const marks = ids.map(() => '?').join(', ');\n"
-        "db.prepare(`SELECT * FROM t WHERE id IN (${marks})`).all(...ids);\n"
-        "Object.assign(user, req.body);\n"
+        "const EDITABLE = ['name', 'bio', 'phone'];\n"
+        "const a = Object.keys(req.body).filter((k) => EDITABLE.includes(k));\n"
+        "const b = Object.keys(req.body).filter((k) => cols.includes(k));\n"
     )
     hits = [(f.extra["test_id"], f.line_start) for f in PolyglotSASTScanner(Path("."), ignore=IgnoreRules())
             .scan_text(code, "javascript", "src/r.js")]
-    assert ("VX-JS-MASS", 4) in hits and ("VX-JS-MASS", 10) in hits
-    assert not [h for h in hits if h[0] == "VX-SQL"]
-    assert not [h for h in hits if h[0] == "VX-JS-MASS" and h[1] == 7]
+    assert ("VX-JS-MASS", 3) in hits
+    assert ("VX-JS-MASS", 2) not in hits
 
 
-@pytest.mark.parametrize(("line", "found"), [
-    ("res.redirect(`/organizer/events/${event.id}`);", False),
-    ("res.redirect('/pets/' + req.params.id);", False),
-    ("res.redirect(req.query.next);", True),
-    ("res.redirect(`/${req.query.next}`);", True),
-    ("res.redirect(safeNext(req.query.next));", False),
-])
-def test_redirect_to_a_written_local_path_is_quiet(line, found):
-    code = f"router.get('/x', (req, res) => {{\n  {line}\n}});\n"
-    assert ("VX-JS-REDIRECT" in _js(code)) is found
+def test_own_merge_helper_reported_once_and_clone_stays_quiet(tmp_path):
+    lib = tmp_path / "src" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "merge.js").write_text(
+        "function mergeDeep(target, source) {\n"
+        "  for (const key of Object.keys(source)) {\n"
+        "    if (typeof source[key] === 'object') { target[key] = target[key] || {}; mergeDeep(target[key], source[key]); }\n"
+        "    else target[key] = source[key];\n"
+        "  }\n"
+        "  return target;\n"
+        "}\n"
+        "function cloneDeep(value) {\n"
+        "  const out = {};\n"
+        "  for (const key of Object.keys(value)) out[key] = cloneDeep(value[key]);\n"
+        "  return out;\n"
+        "}\n"
+        "module.exports = { mergeDeep, cloneDeep };\n"
+    )
+    (tmp_path / "src" / "app.js").write_text(
+        "const { mergeDeep, cloneDeep } = require('./lib/merge');\n"
+        "app.post('/a', (req, res) => { mergeDeep(prefs, req.body); res.json(prefs); });\n"
+        "app.post('/b', (req, res) => { res.json(cloneDeep(req.body)); });\n"
+    )
+    hits = sorted((f.extra["test_id"], f.file_path, f.line_start)
+                  for f in PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan()
+                  if "PROTO" in f.extra["test_id"])
+    assert hits == [("VX-JS-PROTO-MERGE", "src/app.js", 2)]

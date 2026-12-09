@@ -1,36 +1,110 @@
 {
   "case": "sast_js_eventdesk",
-  "description": "An Express app shaped like the 'eventdesk' repository a Vemirix owner checked by hand (Dec 2026). The report found 3 of 8 planted issues and 8 of its 12 findings were false: every templated redirect to a fixed path, a parameterised IN (...) list, an allow-listed dynamic SET, and the mass-assignment line labelled SQL injection. Each issue here has a look-alike that must stay quiet. Written with the fix, so a regression guard.",
+  "description": "An Express app shaped like the 'eventdesk' repository a Vemirix owner checked by hand (Dec 2026). The report found 3 of 8 planted issues and 8 of its 12 findings were false: every templated redirect to a fixed path, a parameterised IN (...) list, an allow-listed dynamic SET, and the mass-assignment line labelled SQL injection. Each issue here has a look-alike that must stay quiet. Shapes differ from sast_node_tickets (helpers named mergeDeep/cloneDeep, a token header named `head`, an ALL-CAPS allow-list). Written with the fix, so a regression guard.",
   "expected": [
-    {"id": "proto-pollution-merge", "file": "src/lib/merge.js", "line": 9, "category": "sast", "severity": "high",
-     "note": "mergeDeep recurses into target[key] for every key, __proto__ included: merging {\"__proto__\": {...}} from a request pollutes Object.prototype."},
-    {"id": "stored-xss-render", "file": "src/lib/html.js", "line": 16, "category": "sast", "severity": "high",
-     "note": "renderReview wraps captured review text in <b> and never escapes it; the result is rendered raw."},
-    {"id": "jwt-alg-from-header", "file": "src/lib/session-token.js", "line": 21, "category": "sast", "severity": "critical",
-     "note": "The token's own header picks the MAC; alg 'none' makes mac() return '' and an empty signature passes."},
-    {"id": "redos-phone", "file": "src/lib/validate.js", "line": 1, "category": "sast", "severity": "medium",
-     "note": "(\\d+\\s?)+ backtracks exponentially on a long digit string ending in a letter."},
-    {"id": "mass-assignment-profile", "file": "src/routes/profile.js", "line": 13, "category": "sast", "severity": "high",
-     "note": "Body keys filtered only against the table's own columns: a client can set role or balance. Not SQL injection: the column names are real ones."},
-    {"id": "open-redirect-signout", "file": "src/routes/session.js", "line": 18, "category": "sast", "severity": "medium",
-     "note": "Sign-out redirects to any returnTo."}
+    {
+      "id": "proto-pollution-merge",
+      "file": "src/routes/events.js",
+      "line": 10,
+      "category": "sast",
+      "severity": "high",
+      "note": "mergeDeep() (src/lib/merge.js) recurses into target[key] for every key, __proto__ included; here it merges req.body into the member's prefs."
+    },
+    {
+      "id": "stored-xss-render",
+      "file": "views/event.ejs",
+      "line": 6,
+      "category": "sast",
+      "severity": "high",
+      "note": "renderReview() (src/lib/html.js) wraps **text** in <b> without escaping; <%- %> prints it raw."
+    },
+    {
+      "id": "jwt-alg-from-header",
+      "file": "src/lib/session-token.js",
+      "line": 21,
+      "category": "sast",
+      "severity": "critical",
+      "note": "The token's own header picks the MAC; alg 'none' makes mac() return '' and an empty signature passes."
+    },
+    {
+      "id": "redos-phone",
+      "file": "src/lib/validate.js",
+      "line": 1,
+      "category": "sast",
+      "severity": "medium",
+      "note": "(\\d+\\s?)+ backtracks exponentially on a long digit string ending in a letter."
+    },
+    {
+      "id": "mass-assignment-profile",
+      "file": "src/routes/profile.js",
+      "line": 11,
+      "category": "sast",
+      "severity": "high",
+      "note": "Body keys filtered only against the table's own columns: a client can set role or balance. Not SQL injection: the column names are real ones."
+    },
+    {
+      "id": "open-redirect-signout",
+      "file": "src/routes/session.js",
+      "line": 18,
+      "category": "sast",
+      "severity": "medium",
+      "note": "Sign-out redirects to any returnTo."
+    }
   ],
   "traps": [
-    {"id": "clone-into-fresh-object", "file": "src/lib/merge.js", "line": 22,
-     "note": "cloneDeep copies into a new {} and never recurses into the destination: no prototype is reached."},
-    {"id": "escaped-paragraphs", "file": "src/lib/html.js", "line": 8,
-     "note": "paragraphs() escapes first, then adds markup."},
-    {"id": "linear-code-regex", "file": "src/lib/validate.js", "line": 2,
-     "note": "(?:-[A-Z0-9]+)* starts each repetition with a literal dash: no ambiguity."},
-    {"id": "issue-uses-own-header", "file": "src/lib/session-token.js", "line": 15,
-     "note": "issue() signs with a header it wrote itself."},
-    {"id": "allowlisted-set", "file": "src/routes/profile.js", "line": 20,
-     "note": "Keys filtered against a fixed EDITABLE list: neither SQL injection nor mass assignment."},
-    {"id": "fixed-path-redirect", "file": "src/routes/profile.js", "line": 21,
-     "note": "Redirect to /members/<id>: a path on this site."},
-    {"id": "in-placeholders", "file": "src/routes/profile.js", "line": 27,
-     "note": "One ? per id, values bound."},
-    {"id": "validated-signin-redirect", "file": "src/routes/session.js", "line": 13,
-     "note": "returnTo passed through safeReturnTo(), which allows only local paths."}
+    {
+      "id": "clone-into-fresh-object",
+      "file": "src/routes/events.js",
+      "line": 16,
+      "note": "cloneDeep copies into a new {} and never recurses into the destination: no prototype is reached."
+    },
+    {
+      "id": "escaped-paragraphs",
+      "file": "views/event.ejs",
+      "line": 3,
+      "note": "descriptionHtml comes from paragraphs(), which escapes first, then adds markup."
+    },
+    {
+      "id": "linear-code-regex",
+      "file": "src/lib/validate.js",
+      "line": 2,
+      "note": "(?:-[A-Z0-9]+)* starts each repetition with a literal dash: no ambiguity."
+    },
+    {
+      "id": "issue-uses-own-header",
+      "file": "src/lib/session-token.js",
+      "line": 15,
+      "note": "issue() signs with a header it wrote itself."
+    },
+    {
+      "id": "allowlisted-set",
+      "file": "src/routes/profile.js",
+      "line": 18,
+      "note": "Keys filtered against a fixed EDITABLE list: neither SQL injection nor mass assignment."
+    },
+    {
+      "id": "fixed-path-redirect",
+      "file": "src/routes/profile.js",
+      "line": 21,
+      "note": "Redirect to /members/<id>: a path on this site."
+    },
+    {
+      "id": "in-placeholders",
+      "file": "src/routes/profile.js",
+      "line": 27,
+      "note": "One ? per id, values bound."
+    },
+    {
+      "id": "validated-signin-redirect",
+      "file": "src/routes/session.js",
+      "line": 13,
+      "note": "returnTo passed through safeReturnTo(), which allows only local paths."
+    },
+    {
+      "id": "recursive-call-in-helper",
+      "file": "src/lib/merge.js",
+      "line": 10,
+      "note": "The helper calling itself is not a call site with request input; the finding belongs at the route."
+    }
   ]
 }

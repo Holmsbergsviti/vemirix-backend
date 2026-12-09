@@ -1,0 +1,27 @@
+{
+  "case": "sast_node_tickets",
+  "description": "An Express + EJS ticketing app shaped like the 'eventdesk' repository a user checked Vemirix against (09.12.2026): stored XSS through a comment formatter printed with <%- %>, a hand-rolled JWT verifier that lets the token's header pick the algorithm, mass assignment through a body filtered only against the table's own columns, prototype pollution through the repository's own deep-merge, and a ReDoS-prone validation regex. Beside each, the safe form the old pattern-only rules reported or would report: an escaping formatter, a header the code wrote itself, column names from an allow-list with values bound, a placeholder list, a constant ORDER BY table, a guarded merge, linear regexes, a redirect validator and a fixed relative redirect. Written with the fix, so it is a regression guard.",
+  "expected": [
+    {"id": "node-xss-template-review", "file": "views/venue.ejs", "line": 6, "category": "sast", "severity": "high", "note": "renderReview() wraps *text* in <em> without escaping; <%- %> prints it raw."},
+    {"id": "node-jwt-alg-from-header", "file": "src/lib/session.js", "line": 20, "category": "sast", "severity": "critical", "note": "Verification algorithm taken from the token header; an unknown alg yields '' and an empty signature passes."},
+    {"id": "node-jwt-public-key-no-algorithms", "file": "src/lib/session.js", "line": 26, "category": "sast", "severity": "high", "note": "jwt.verify with a public key and no algorithms list: HS256 keyed with the public key verifies."},
+    {"id": "node-mass-assignment", "file": "src/routes/profile.js", "line": 13, "category": "sast", "severity": "high", "note": "Every column but id is writable from the body, role and credit included."},
+    {"id": "node-prototype-pollution-merge", "file": "src/routes/profile.js", "line": 21, "category": "sast", "severity": "high", "note": "Body deep-merged by assignDeep(), which copies __proto__."},
+    {"id": "node-regex-injection", "file": "src/routes/profile.js", "line": 45, "category": "sast", "severity": "medium", "note": "Search term compiled as a regular expression."},
+    {"id": "node-redos-phone", "file": "src/lib/rules.js", "line": 1, "category": "sast", "severity": "medium", "note": "(\\d+\\s?)+ backtracks exponentially on a long run of digits followed by a letter."},
+    {"id": "node-open-redirect-logout", "file": "src/routes/login.js", "line": 20, "category": "sast", "severity": "medium", "note": "Logout redirects to any ?back= URL."}
+  ],
+  "traps": [
+    {"id": "node-escaping-formatter", "file": "views/venue.ejs", "line": 3, "note": "aboutHtml comes from formatAbout(), which escapes before adding <p>."},
+    {"id": "node-template-include", "file": "views/venue.ejs", "line": 1, "note": "<%- include() %> renders a partial, not data."},
+    {"id": "node-jwt-own-header", "file": "src/lib/session.js", "line": 14, "note": "Signing with a header the code wrote itself."},
+    {"id": "node-jwt-pinned", "file": "src/lib/session.js", "line": 30, "note": "algorithms pinned to RS256."},
+    {"id": "node-sql-allow-listed-columns", "file": "src/routes/profile.js", "line": 15, "note": "Column names filtered against the table's columns, values bound: no SQL injection (the bug is mass assignment, line 13)."},
+    {"id": "node-sql-placeholder-list", "file": "src/routes/profile.js", "line": 35, "note": "IN list of ? placeholders and an ORDER BY from a constant table."},
+    {"id": "node-guarded-merge", "file": "src/routes/profile.js", "line": 27, "note": "assignDeepSafe() skips __proto__, constructor and prototype."},
+    {"id": "node-redirect-relative-path", "file": "src/routes/profile.js", "line": 16, "note": "Redirect to a fixed relative path."},
+    {"id": "node-redirect-validated", "file": "src/routes/login.js", "line": 15, "note": "back went through localTarget(), which only allows same-site paths."},
+    {"id": "node-redirect-fixed-path", "file": "src/routes/login.js", "line": 24, "note": "Fixed relative path with an encoded segment."},
+    {"id": "node-linear-regexes", "file": "src/lib/rules.js", "line": 2, "note": "Separator-delimited repetitions are linear: (?:[-_][a-z0-9]+)* and (\\d+\\.)*."}
+  ]
+}

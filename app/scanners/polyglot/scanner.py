@@ -13,13 +13,8 @@ import re
 from pathlib import Path
 
 from app.scanners.base import RawFinding, ScannerBase
-from app.scanners.polyglot import js_patterns
-from app.scanners.polyglot.context import (
-    FileContext,
-    fixed_sql_names,
-    is_comment,
-    parameterised_template_lines,
-)
+from app.scanners.polyglot import redirects, structure
+from app.scanners.polyglot.context import FileContext, is_comment, parameterised_template_lines
 from app.scanners.polyglot.flow import SourceFile, analyse, parse
 from app.scanners.polyglot.rules import RULES, Rule
 from app.scanners.python.secrets import _TEST_FILENAME
@@ -94,6 +89,35 @@ def _fixed_host(after_call: str, constants: dict[str, str]) -> bool:
     return "/" in url.split("://", 1)[1] or arg[m.end():].startswith("/")
 
 
+def _header_is_literal(matched: str, lineno: int, ctx: FileContext) -> bool:
+    """The header whose `alg` is read was written by this code, not decoded from a token."""
+    m = re.search(r"\$?(\w*(?:[Hh]eader|[Hh]dr|HEADER)\w*|(?:jwt|token|jws)?[Hh]ead)(?:\.alg|\[|->alg|\.get)", matched)
+    found = ctx.assigned_from(m.group(1), lineno) if m else None
+    return bool(found and re.match(r"\s*(?:\{|new\s+(?:Hash|Dictionary|HashMap)|array\s*\(|\[\s*['\"]alg)", found[1]))
+
+
+_BARE_MERGE_CALL = re.compile(r"(?<![\w$.])(deepmerge|mergeDeep|defaultsDeep|setValue|setByPath|setPath)\s*\(")
+
+
+def _without_own_merge_calls(findings: list[RawFinding], files: list[SourceFile]) -> list[RawFinding]:
+    """
+    A `mergeDeep(...)` the repository defines itself is judged by its body
+    (structure.prototype_pollution, VX-JS-PROTO-MERGE), not by its name: a
+    guarded merge is fine, and an unguarded one is reported once, at the call.
+    """
+    own = {fn.name for src in files if src.language == "javascript" for fn in src.defs}
+    if not own:
+        return findings
+    out = []
+    for f in findings:
+        if f.extra.get("test_id") == "VX-JS-PROTO":
+            m = _BARE_MERGE_CALL.search(f.evidence or "")
+            if m and m.group(1) in own:
+                continue
+        out.append(f)
+    return out
+
+
 _RULES_BY_LANGUAGE: dict[str, tuple[Rule, ...]] = {
     lang: tuple(r for r in RULES if lang in r.languages) for lang in SUPPORTED_LANGUAGES
 }
@@ -139,46 +163,72 @@ class PolyglotSASTScanner(ScannerBase):
         # it, a service in another file uses it. analyse() works out which
         # parameters and helpers carry it before any file is judged.
         flows = analyse(files)
+        validators = redirects.validators(files)
         findings: list[RawFinding] = []
+        contexts: dict[str, FileContext] = {}
         for src in files:
-            ctx = flows[src.rel].context(src)
-            findings.extend(self._scan_lines(src, ctx))
-            findings.extend(self._scan_patterns(src))
-        return findings
+            ctx = contexts[src.rel] = flows[src.rel].context(src)
+            findings.extend(self._scan_lines(src, ctx, validators))
+        findings.extend(self._structural(files, contexts, self._templates()))
+        return _without_own_merge_calls(findings, files)
 
-    def _scan_patterns(self, src: SourceFile) -> list[RawFinding]:
-        """Multi-line JavaScript checks: see app.scanners.polyglot.js_patterns."""
-        if src.language != "javascript":
-            return []
-        out: list[RawFinding] = []
-        seen: set[tuple[str, int]] = set()
-        for check in js_patterns.CHECKS:
-            for hit in check(src):
-                if (hit.rule, hit.line) in seen:
-                    continue
-                seen.add((hit.rule, hit.line))
-                title, severity, cwe, why, fix, confidence = js_patterns.RULE_TEXT[hit.rule]
-                line = src.lines[hit.line - 1] if 0 < hit.line <= len(src.lines) else ""
-                out.append(RawFinding(
-                    scanner=self.name,
-                    severity=severity,
-                    category="sast",
-                    title=f"{title} ({hit.rule})",
-                    description=why,
-                    file_path=src.rel,
-                    line_start=hit.line,
-                    evidence=line.strip()[:_EVIDENCE_CHARS] or None,
-                    remediation=f"CWE-{cwe}. {fix}",
-                    extra={"confidence": confidence, "test_id": hit.rule, "language": SUPPORTED_LANGUAGES["javascript"]},
-                ))
+    def _templates(self) -> list[tuple[str, str, list[str]]]:
+        """(path, engine, lines) of server-side templates, for their raw output."""
+        out = []
+        for path in sorted(self.repo_path.rglob("*")):
+            engine = structure.TEMPLATE_EXTENSIONS.get(path.suffix.lower())
+            if not engine or not path.is_file() or self._is_ignored(path):
+                continue
+            rel = self._relative(path)
+            if self._skip(path, rel):
+                continue
+            try:
+                out.append((rel, engine, path.read_text(encoding="utf-8", errors="ignore").splitlines()))
+            except OSError:
+                continue
         return out
+
+    def _structural(
+        self, files: list[SourceFile], contexts: dict[str, FileContext],
+        templates: list[tuple[str, str, list[str]]],
+    ) -> list[RawFinding]:
+        make = self._structural_finding
+        return [
+            *structure.prototype_pollution(files, contexts, make),
+            *structure.template_xss(templates, files, contexts, make),
+            *structure.redos(files, make),
+        ]
+
+    def _structural_finding(
+        self, *, rule_id: str, title: str, severity: str, cwe: int, rel: str, line: int,
+        evidence: str, description: str, fix: str, language: str = "javascript",
+    ) -> RawFinding:
+        return RawFinding(
+            scanner=self.name,
+            severity=severity,
+            category="sast",
+            title=f"{title} ({rule_id})",
+            description=description,
+            file_path=rel,
+            line_start=line,
+            evidence=evidence.strip()[:_EVIDENCE_CHARS] or None,
+            remediation=f"CWE-{cwe}. {fix}",
+            extra={"confidence": "high" if rule_id != "VX-REDOS" else "medium", "test_id": rule_id,
+                   "language": SUPPORTED_LANGUAGES[language]},
+        )
 
     def scan_text(self, text: str, language: str, rel: str) -> list[RawFinding]:
         """One file on its own, with no other files to take input from."""
         src = parse(rel, language, text.splitlines())
-        return self._scan_lines(src, analyse([src])[rel].context(src)) + self._scan_patterns(src)
+        ctx = analyse([src])[rel].context(src)
+        return [
+            *self._scan_lines(src, ctx, redirects.validators([src])),
+            *self._structural([src], {rel: ctx}, []),
+        ]
 
-    def _scan_lines(self, src: SourceFile, ctx: FileContext) -> list[RawFinding]:
+    def _scan_lines(
+        self, src: SourceFile, ctx: FileContext, validators: frozenset[str] = frozenset(),
+    ) -> list[RawFinding]:
         lines, language, rel = src.lines, src.language, src.rel
         text = "\n".join(lines)
         # `function scandir($path)` defines a scandir; it does not call one.
@@ -187,7 +237,6 @@ class PolyglotSASTScanner(ScannerBase):
         active = [r for r in rules if not (r.file_unless and r.file_unless.search(text))]
         url_constants = _url_constants(text)
         bound_sql = parameterised_template_lines(lines) if language == "javascript" else set()
-        sql_names = fixed_sql_names(lines) if language == "javascript" else []
 
         out: list[RawFinding] = []
         reported: dict[str, int] = {}
@@ -210,12 +259,21 @@ class PolyglotSASTScanner(ScannerBase):
                     continue
                 if rule.cwe == 918 and _fixed_host(line[match.end():], url_constants):
                     continue
+                if rule.id == "VX-JS-JWT-KEYALG" and any(
+                    "algorithms" in nxt for nxt in lines[lineno: lineno + 3]
+                ):
+                    continue  # options object written over the next lines
+                if rule.id == "VX-JWT-ALG-HEADER" and _header_is_literal(match.group(0), lineno, ctx):
+                    continue  # `const header = { alg: 'HS256' }` when signing
+                if rule.cwe == 601:
+                    dest = redirects.target(rule.id, line, match.end())
+                    if dest is not None and redirects.stays_on_site(
+                        rule.id, dest, lineno, lines, ctx, validators, _fixed_host(dest, url_constants),
+                    ):
+                        continue
                 if rule.when == "spliced" and rule.cwe == 89 and lineno in bound_sql:
                     continue  # prisma.$queryRaw`...${x}` binds x as a parameter
-                fixed_sql, computed_columns = sql_names[lineno - 1] if sql_names else (frozenset(), frozenset())
-                if rule.when == "spliced" and not ctx.dynamic(
-                    line, values_only=True, fixed=fixed_sql | computed_columns,
-                ):
+                if rule.when == "spliced" and not ctx.dynamic(line, values_only=True, lineno=lineno):
                     continue
                 if rule.when == "dynamic" and not (tainted or ctx.dynamic(line)):
                     continue

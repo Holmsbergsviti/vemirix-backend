@@ -429,6 +429,54 @@ Two forms that look like sinks are not, and are left alone:
   `$queryRawUnsafe(...)`, `Prisma.raw()` and untagged templates are still
   reported.
 
+Two more forms are not open redirects, although request input reaches the
+call:
+
+- **A fixed relative path.** `res.redirect(`/events/${slug}`)` stays on this
+  host whatever `slug` is. The literal has to reach a character after the
+  slash: `"/" + next` is still reported, because `next = "/evil.test"` makes
+  it `//evil.test`, another host.
+- **A validated target.** The value went through a function whose body checks
+  it is a same-site path or an allowed host (`startsWith('/')` and `//`, a
+  parsed URL's host or origin, an allow-list), or a framework validator
+  (`url_has_allowed_host_and_scheme`, `Url.IsLocalUrl`,
+  `wp_validate_redirect`), on the way in or in a guard on the lines above.
+  The function is recognised by what it does, not its name.
+
+And two forms of SQL are not injection, although a value is spliced into the
+text (`app/scanners/polyglot/context.py`):
+
+- **A placeholder list.** `ids.map(() => '?').join(', ')`,
+  `implode(',', array_fill(0, count($ids), '?'))`: every literal in the
+  expression is a placeholder or punctuation.
+- **Column names from an allow-list.** `keys.map((k) => `${k} = ?`)` where
+  `keys` was filtered with `.includes()`/`.has()` against a list the service
+  holds; and a lookup in a constant table, `ORDER BY ${SORTS[sort]}`. If the
+  allow-list is the table's whole column list, the bug is mass assignment, and
+  that rule reports it instead.
+
+### Checks that need more than one line
+
+`app/scanners/polyglot/structure.py` (JavaScript unless noted):
+
+| Rule | What | Reported when |
+|---|---|---|
+| `VX-JS-XSS-TEMPLATE` | A template prints a value raw: EJS `<%- %>`, Handlebars `{{{ }}}`, Nunjucks `\| safe`, Pug `!=` | The name it prints is bound, in the JavaScript, to a repository function that builds HTML without escaping first (a tag in a string literal, or a markdown renderer, and no escaper in its body), or to request input. Bound to a function that escapes first, it is left alone. `include()` and a layout's `body` are not data. |
+| `VX-JS-PROTO-MERGE` | Prototype pollution through the repository's own deep merge | A function that walks keys, recurses or follows a dotted path, writes `target[key] = ...` and never mentions `__proto__`/`constructor`/`prototype`/`hasOwnProperty` is called with request input as a source. Reported at the call. |
+| `VX-REDOS` | A regular expression that backtracks exponentially (JS, Java, C#, PHP, Ruby; not Go, whose RE2 is linear) | A repeated group contains a repeated atom that every other required part of the group could also match: `([a-z0-9_.+-]+)*`, `(\d+\s?)+`, `(a[a-z]+)*`, `(\w\|\d)+`. A separator the atom cannot match (`(-[a-z0-9]+)*`, `(\d+\.)*`), atomic groups and possessive quantifiers are linear and left alone. |
+
+New line rules beside them:
+
+| Rule | What |
+|---|---|
+| `VX-JWT-ALG-HEADER` (all languages) | A JWT verified with the algorithm the token's own header names: `hmac(header.alg, ...)`, `algorithms: [header.alg]`. Critical: the attacker picks `none`, an unknown name, or HS256 against a public key. A header object the code wrote itself (when signing) and comparisons (`header.alg !== 'HS256'`) are not reported. |
+| `VX-JS-JWT-KEYALG` | `jwt.verify(token, publicKey)` with no `algorithms` on the line or the next three: algorithm confusion. |
+| `VX-JS-JWT-MIXED` | An `algorithms` list with both HS* and RS*/ES*/PS*. |
+| `VX-JS-MASS` | The request body copied wholesale into a record: `Object.keys(req.body)`, `Model.create(req.body)`, `Object.assign(user, req.body)`, `{...req.body}` in an update. `_.pick`, a literal field list and `Object.keys(req.body).length` are left alone. |
+| `VX-JS-PROTO` | Request input passed to lodash `merge`/`set`/`defaultsDeep`, `$.extend(true, ...)`, `deepmerge`, `objectPath.set`. |
+| `VX-JS-REGEX-INJECT` | `new RegExp(request input)` without an escape. |
+| `VX-JS-XSS-JSX` | Request input in `dangerouslySetInnerHTML`, `insertAdjacentHTML` or `v-html` without a sanitiser. |
+
 One rule runs over Python too: a secret read from the environment with a
 literal fallback (`process.env.JWT_SECRET || 'dev_secret_change_me'`,
 `os.environ.get("SECRET_KEY", "insecure")`, `ENV.fetch`, `env()`, `@Value`)
@@ -492,8 +540,8 @@ looser version reported something on a real repository:
 Cross-file findings carry `medium` confidence, where the same flow inside one
 function is `high`: the edge was inferred from a name.
 
-What it cannot do, stated so nobody mistakes silence for safety: it does not
-know that a helper validates its argument, it does not follow input through
+What it cannot do, stated so nobody mistakes silence for safety: apart from
+redirect validators, it does not know that a helper validates its argument, it does not follow input through
 object fields or framework dispatch (route tables, dependency injection by
 interface with several implementations), and ASP.NET MVC actions that bind
 parameters without a `[From...]` attribute are not treated as request input.
@@ -524,32 +572,21 @@ not read.
 
 Scanning takes about 1.7x as long: WordPress core 11s before, 19s after.
 
-### JavaScript checks that read more than one line
+### Other spellings of the same JavaScript bugs
 
-Added 09.12.2026 after the "eventdesk" report, which found 3 of 8 planted
-issues and where 8 of 12 findings were false. `app/scanners/polyglot/js_patterns.py`:
+A second eventdesk-shaped case (`evals/corpus/sast_js_eventdesk`, 09.12.2026)
+spells the bugs above differently; three small changes cover it:
 
-| Rule | Reports | Stays quiet for |
-|---|---|---|
-| `VX-JS-PROTO` (high) | a recursive merge that copies every key and recurses into the destination's own value (`merge(target[key], v)`) | a guard on `__proto__` / `constructor` / `hasOwnProperty`, `Object.create(null)`, a clone into a fresh `{}` |
-| `VX-JS-HTMLGEN` (high) | a function wrapping captured text in tags (`'<b>$1</b>'`) with no escape call | a function that escapes (`escape*`, `sanitize*`, DOMPurify) first |
-| `VX-JS-REDOS` (medium) | a regex group whose body is one quantified atom and which is itself quantified: `([a-z.]+)*`, `(\d+\s?)+` | groups that start with a literal separator, `(?:-[a-z0-9]+)*` |
-| `VX-JS-JWT-ALG` (critical) | the `alg` of a decoded token header passed to the signature check | a pinned alg (`header.alg !== 'HS256'`), `algorithms: [...]` |
-| `VX-JS-MASS` (high) | `Object.assign(x, req.body)`, `create/update/new Model(req.body)`, or body keys filtered only against a list computed at run time (the table's own columns) and written into an UPDATE/INSERT | keys filtered against an array literal or UPPER_CASE constant |
-
-Fixed at the same time: a redirect to a written local path (`/events/${id}`) or
-through the project's own `safe*` / `sanitize*` / `validate*` helper is no longer
-an open redirect, and SQL text spliced from `ids.map(() => '?')` placeholders or
-from allow-listed column names is no longer SQL injection. Those were 8 false
-findings on eventdesk.
-
-On the 8 real JavaScript repositories checked (Juice Shop, Express, NodeBB,
-Parse Server, Ghost, CodiMD, NodeGoat, appsmith-docs): 4 findings fewer (three
-Express example redirects to fixed paths, one Ghost `issue.path.join` read as a
-file path) and one more, NodeGoat's deliberate ReDoS lesson. The new rules
-report nothing else there. A first version of `VX-JS-PROTO` reported nine
-clone functions in Parse Server, Ghost and three.js; requiring the recursion
-into the destination removed them.
+- `VX-JWT-ALG-HEADER` also reads a header held in `head` (`mac(head.alg, ...)`),
+  and stays quiet when `head` is an object literal written by the code.
+- `VX-JS-MASS` stays quiet when body keys pass `.filter(k => EDITABLE.includes(k))`
+  against an UPPER_CASE constant.
+- A merge helper the repository defines is judged by its body
+  (`VX-JS-PROTO-MERGE`, at the call with request input), not by the name-based
+  `VX-JS-PROTO` line rule, so it is reported once. A helper whose every
+  `x[key] =` writes into a local it created as `{}` or `[]` (a clone) is not a
+  merge: this removed 2 findings on Parse Server (`redactBuffers`). Nothing else
+  changed on the 8 JavaScript repositories.
 
 ## Python request-flow checks
 

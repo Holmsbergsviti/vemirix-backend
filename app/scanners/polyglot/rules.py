@@ -101,6 +101,21 @@ RULES: tuple[Rule, ...] = (
         "from constants with bound parameters.", when="tainted",
     ),
 
+    Rule(
+        "VX-JWT-ALG-HEADER", ALL, "JWT checked with the algorithm the token names",
+        _r(r"(?:[(,]\s*|\balgorithms?\s*[:=]\s*\[?\s*|\bgetInstance\s*\(\s*)(?:[\w$]+\.)?\$?(?:\w*(?:[Hh]eader|[Hh]dr|HEADER)\w*|(?:jwt|token|jws)?[Hh]ead)"
+           r"(?:\.alg\b|\[\s*['\"]alg['\"]\s*\]|->alg\b|\.get\(\s*['\"]alg['\"]\s*\))(?!\s*(?:[!=]==?|\.(?:equals|Equals)\b|\bin\b))"),
+        "critical", 347,
+        "The header is part of the token, so the attacker picks the algorithm used to "
+        "check it: `none` or an unknown name can yield an empty expected signature that "
+        "an empty signature matches, and `HS256` against an RSA public key verifies a "
+        "token anyone can sign. Either way, anyone can be anyone.",
+        "Fix the algorithm on the server and reject tokens whose header names a "
+        "different one; better, verify with a maintained library (jsonwebtoken, jose) "
+        "and pass `algorithms: ['HS256']`.",
+        confidence="high",
+    ),
+
     # ── JavaScript / TypeScript ─────────────────────────────────────────────
     Rule(
         "VX-JS-CMD", JS, "Shell command built from strings",
@@ -165,9 +180,6 @@ RULES: tuple[Rule, ...] = (
         "medium", 601,
         "An open redirect lends the service's domain to phishing links.",
         _REDIRECT_FIX, when="tainted",
-        # A written path on this site (`/events/${id}`) cannot leave it; `//`
-        # and `/\\` can, so the first character after the slash must be a name.
-        unless=_r(r"""\bres\.redirect\s*\(\s*(?:\d{3}\s*,\s*)?(?:[`'"]/[\w-]|(?:safe|sanitiz|validat)\w*\s*\()"""),
     ),
     Rule(
         "VX-JS-JWT-NONE", JS, "JWT verification accepts the `none` algorithm",
@@ -177,6 +189,79 @@ RULES: tuple[Rule, ...] = (
         "claim to be anyone.",
         "List only the algorithm the issuer signs with, e.g. ['RS256'].",
         confidence="high",
+    ),
+    Rule(
+        "VX-JS-JWT-KEYALG", JS, "JWT verified with a public key but no algorithm list",
+        _r(r"\bjwt\.verify\s*\(\s*[^,]+,\s*[\w.$\[\]'\"]*(?i:public|pub_?key|\bcert|\.pem|jwks)"),
+        "high", 347,
+        "Without `algorithms`, the token's own header picks how it is checked. A "
+        "token marked HS256 is then verified as an HMAC keyed with the public key, "
+        "which anyone can download: algorithm confusion, a forged token for any user.",
+        "Pass the issuer's algorithm explicitly: jwt.verify(token, publicKey, { algorithms: ['RS256'] }).",
+        unless=_r(r"\balgorithms\s*:"), confidence="high",
+    ),
+    Rule(
+        "VX-JS-JWT-MIXED", JS, "JWT verification accepts both HMAC and public-key algorithms",
+        _r(r"\balgorithms\s*:\s*\[[^\]]*['\"]HS\d{3}['\"][^\]]*['\"](?:RS|ES|PS)\d{3}['\"]"
+           r"|\balgorithms\s*:\s*\[[^\]]*['\"](?:RS|ES|PS)\d{3}['\"][^\]]*['\"]HS\d{3}['\"]"),
+        "high", 347,
+        "With HS256 and RS256 both allowed, a token signed with HMAC under the public "
+        "key -- which is public -- verifies: algorithm confusion.",
+        "Allow the single algorithm the issuer uses, and keep HMAC secrets and public "
+        "keys in separate verifiers.",
+        confidence="high",
+    ),
+    Rule(
+        "VX-JS-MASS", JS, "Request body copied wholesale into a record",
+        _r(r"\bObject\.(?:keys|entries)\s*\(\s*(?:req(?:uest)?|ctx\.request)\.body\s*\)(?!\s*\.length)"
+           r"|\bfor\s*\(\s*(?:const|let|var)\s+\w+\s+in\s+(?:req(?:uest)?|ctx\.request)\.body\s*\)"
+           r"|\bObject\.assign\s*\(\s*(?!\{\s*\}\s*,)[\w.$]+\s*,\s*(?:req(?:uest)?|ctx\.request)\.body\s*\)"
+           r"|\.(?:create|update|insert|build|upsert|set|findByIdAndUpdate|findOneAndUpdate|updateOne|updateMany|bulkCreate|merge)"
+           r"\s*\(\s*(?:[\w.$]+\s*,\s*)?(?:\{\s*\.\.\.)?(?:req(?:uest)?|ctx\.request)\.body\s*[,)}]"
+           r"|\bnew\s+[A-Z]\w*\s*\(\s*(?:req(?:uest)?|ctx\.request)\.body\s*\)"),
+        "high", 915,
+        "Every field the client sends becomes a column write, including the ones the "
+        "form never shows -- `role`, `is_admin`, `credit`, `owner_id`. Filtering "
+        "against the table's own column list does not help: those are columns too.",
+        "Copy the fields a user may change by name, from a fixed allow-list "
+        "(`const { name, bio } = req.body`, `_.pick(req.body, ['name', 'bio'])`), or "
+        "validate the body against a schema that strips unknown keys.",
+        unless=_r(r"\b(?:pick|omit)\s*\(|\[\s*['\"]\w+['\"]\s*,\s*['\"]\w+['\"]"
+                 r"|\.filter\s*\([^;]*?\b[A-Z][A-Z0-9_]{2,}\s*\.\s*(?:includes|has|indexOf)\s*\("),
+        confidence="high",
+    ),
+    Rule(
+        "VX-JS-PROTO", JS, "Request input deep-merged into an object",
+        _r(r"\b(?:_|lodash)\.(?:merge|mergeWith|defaultsDeep|set|setWith|zipObjectDeep)\s*\("
+           r"|\b(?:\$|jQuery)\.extend\s*\(\s*true\b|\b(?:objectPath|dotProp|dottie)\.set\s*\("
+           r"|(?<![\w$.])(?:deepmerge|mergeDeep|merge\.recursive|defaultsDeep|setValue|setByPath|setPath)\s*\("),
+        "high", 1321,
+        "A key of `__proto__` or `constructor.prototype` in the input writes to "
+        "Object.prototype, and from then on every object in the process has the "
+        "attacker's property: `isAdmin`, a template option, a shell path.",
+        "Merge only known keys, reject `__proto__`, `constructor` and `prototype`, or "
+        "parse into objects made with Object.create(null). Keep lodash at 4.17.21 or later.",
+        when="tainted",
+    ),
+    Rule(
+        "VX-JS-REGEX-INJECT", JS, "Regular expression compiled from request input",
+        _r(r"(?<![\w$.])(?:new\s+)?RegExp\s*\(\s*(?P<arg>[^,)]+)"),
+        "medium", 1333,
+        "The client writes the pattern: `(a+)+$` freezes the event loop for every "
+        "other request (ReDoS), and the pattern can match more than intended.",
+        "Escape the input before compiling it (lodash `_.escapeRegExp`, or a "
+        "backslash before every regex metacharacter), or match it as a plain string "
+        "with includes().",
+        when="tainted", unless=_r(r"\bescape\w*\s*\("),
+    ),
+    Rule(
+        "VX-JS-XSS-JSX", JS, "Request input rendered as raw HTML",
+        _r(r"\bdangerouslySetInnerHTML\s*=\s*\{\{\s*__html\s*:|\.insertAdjacentHTML\s*\(|\bv-html\s*="),
+        "high", 79,
+        "dangerouslySetInnerHTML and insertAdjacentHTML skip the framework's escaping: "
+        "markup in the input runs as script.",
+        "Render text as a child (`{value}`), or sanitise with DOMPurify.sanitize() first.",
+        when="tainted", unless=_r(r"\b(?:DOMPurify|sanitize\w*|escape\w*|xss)\s*[.(]"),
     ),
     Rule(
         "VX-JS-RANDOM", JS, "Math.random() used for a secret value",
