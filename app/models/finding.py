@@ -24,6 +24,8 @@ class FindingCategory:
     SAST = "sast"
     CONFIGURATION = "configuration"
     AUTH = "auth"
+    # Business-logic and correctness bugs from ArchLens's logic checks.
+    LOGIC = "logic"
     OTHER = "other"
 
 
@@ -46,7 +48,7 @@ class Finding(Base, TimestampMixin):
     # Classification
     category: Mapped[str] = mapped_column(
         Enum(
-            "secrets", "dependencies", "sast", "configuration", "auth", "other",
+            "secrets", "dependencies", "sast", "configuration", "auth", "other", "logic",
             name="finding_category",
         ),
         nullable=False,
@@ -71,6 +73,11 @@ class Finding(Base, TimestampMixin):
     # Set when the finding exists only in git history: the commit it was read
     # from. Null for findings in the scanned checkout.
     commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+    # Where the finding sits on the scan's architecture map (ArchLens): a
+    # component id ("svc:OrderService", has a ':') or a service id. Null when
+    # the scan has no map or the finding has no place on it.
+    arch_node_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
     # Evidence (always masked for secrets)
     evidence: Mapped[str | None] = mapped_column(Text, nullable=True)

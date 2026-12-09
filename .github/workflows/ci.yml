@@ -35,6 +35,22 @@ jobs:
           pip install --require-hashes -r requirements-dev.txt
           pip install --no-deps -e .
 
+      # The pinned ArchLens from the Dockerfile, so the architecture tests run
+      # against the same version production does.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install ArchLens
+        run: |
+          ref=$(sed -n 's/^ARG ARCHLENS_REF=//p' Dockerfile)
+          mkdir -p "$RUNNER_TEMP/archlens"
+          curl -fsSL "https://codeload.github.com/Holmsbergsviti/ArchLens/tar.gz/$ref" \
+            | tar -xz -C "$RUNNER_TEMP/archlens" --strip-components=1
+          (cd "$RUNNER_TEMP/archlens" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+          echo "ARCHLENS_DIR=$RUNNER_TEMP/archlens" >> "$GITHUB_ENV"
+
       - name: Lint (ruff)
         run: ruff check app/ tests/ scripts/
 

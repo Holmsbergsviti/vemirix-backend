@@ -678,6 +678,29 @@ Across the same 13 repositories they add two findings outside PyGoat, both
 MLflow test Compose files with a connection-URL password, reported as low
 because of the `tests/` path.
 
+## Architecture map and logic checks (ArchLens)
+
+Every scan, in every mode, runs [ArchLens](https://github.com/Holmsbergsviti/ArchLens)
+over the checkout (`app/scanners/architecture`). It builds a map of the
+application (services, components, databases, queues, outside systems, and
+the flow from each entry point) and runs its logic checks on every method.
+
+- The map is stored per scan (`scan_architectures`) and every finding of the
+  scan, from any scanner, is pinned onto it (`findings.arch_node_id`): the
+  component whose lines hold it, else the smallest component in its file,
+  else the service whose folder holds it, else the only service.
+- Logic findings get category `logic`. Rules that describe abuse of business
+  logic (race on a balance, negative quantities, workflow state skipped,
+  stacked discounts, overflow, self-transfer, cents truncated...) map
+  error/warn to high/medium; correctness rules map to medium/low. ArchLens's
+  notes are not reported. `.vemirixignore` applies.
+- ArchLens is pinned to one commit by `ARCHLENS_REF` in the Dockerfile; CI
+  installs the same commit. It runs in a subprocess with a time limit
+  (`ARCHLENS_TIMEOUT_SECONDS`) and no secrets in its environment. When Node or
+  ArchLens is missing, or the run fails, the scan goes on without a map.
+- A pr-mode scan subtracts the base branch's logic findings by fingerprint,
+  like every other scanner's.
+
 ## Static analysis checks we disable
 
 Vemirix wraps [Bandit](https://bandit.readthedocs.io). These checks are skipped,

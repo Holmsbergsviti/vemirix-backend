@@ -19,7 +19,13 @@ from app.core.modes import DEFAULT_MODE, MODES, unavailable_reason
 from app.core.plans import get_budget
 from app.models.scan_job import ScanStatus
 from app.services import suppression_service
-from app.services.scan_service import cancel_scan, create_scan_job, get_scan_job, list_findings
+from app.services.scan_service import (
+    cancel_scan,
+    create_scan_job,
+    get_scan_architecture,
+    get_scan_job,
+    list_findings,
+)
 
 router = APIRouter(prefix="/scans", tags=["scans"])
 logger = get_logger(__name__)
@@ -130,6 +136,9 @@ class FindingOut(BaseModel):
     # suppressed by a person. Only returned with include_suppressed=true.
     suppressed: bool = False
     suppressed_reason: str | None = None
+    # Where the finding sits on the scan's architecture map: a component id
+    # (contains ':') or a service id. Null when it has no place on the map.
+    arch_node_id: str | None = None
 
 
 def _stored(model: type[BaseModel], raw: str | None, job_id: str) -> BaseModel | None:
@@ -155,6 +164,7 @@ def _finding_out(f) -> FindingOut:
         agent_verdict=f.agent_verdict, agent_rationale=f.agent_rationale,
         agent_reported=f.agent_reported,
         suppressed=f.suppressed, suppressed_reason=f.suppressed_reason,
+        arch_node_id=f.arch_node_id,
     )
 
 
@@ -255,6 +265,28 @@ async def restore_finding(scan_id: str, finding_id: str, current_user: CurrentUs
     """Count a dismissed finding again, including one the AI triage agent dismissed."""
     job, finding = await suppression_service.restore(db, scan_id, finding_id, current_user)
     return FindingChangeOut(finding=_finding_out(finding), scan=_job_out(job))
+
+
+@router.get("/{scan_id}/architecture")
+async def get_architecture(scan_id: str, current_user: CurrentUser, db: DBDep):
+    """
+    The architecture map ArchLens built for this scan:
+    `{scan_id, archlens_version, model}`, where `model` is ArchLens's model
+    (`meta, services, groups, nodes, links, flows, findings, rules`) with paths
+    relative to the repository. Findings point into it by `arch_node_id`.
+    404 when the scan has no map.
+    """
+    from fastapi.responses import Response
+
+    arch = await get_scan_architecture(db, scan_id, current_user.id)
+    # The model is stored as JSON text; it is sent as is rather than parsed and
+    # serialised again (it can be a few megabytes).
+    head = json.dumps({"scan_id": arch.scan_job_id, "archlens_version": arch.archlens_version})
+    return Response(
+        content=head[:-1] + ', "model": ' + arch.model + "}",
+        media_type="application/json",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/{scan_id}/report")

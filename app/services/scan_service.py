@@ -30,6 +30,7 @@ from app.core.modes import DEFAULT_MODE, MODES, ai_configured, unavailable_reaso
 from app.core.plans import ScanBudget, get_budget
 from app.db.base import new_uuid
 from app.models.repo import Repo
+from app.models.scan_architecture import ScanArchitecture
 from app.models.scan_job import ScanJob, ScanStatus
 from app.models.workspace import WorkspaceMember
 from app.services.github_service import GitHubService
@@ -354,6 +355,15 @@ async def get_scan_job(db: AsyncSession, job_id: str, user_id: str) -> ScanJob:
     if not member:
         raise ForbiddenError("You do not have access to this scan.")
     return job
+
+
+async def get_scan_architecture(db: AsyncSession, job_id: str, user_id: str) -> ScanArchitecture:
+    """The scan's architecture map. 404 when the scan has none (ArchLens did not run)."""
+    job = await get_scan_job(db, job_id, user_id)
+    arch = await db.scalar(select(ScanArchitecture).where(ScanArchitecture.scan_job_id == job.id))
+    if arch is None:
+        raise NotFoundError("This scan has no architecture map.")
+    return arch
 
 
 async def list_scan_jobs(

@@ -36,7 +36,7 @@ from app.services.api_key_service import AgentPrincipal
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 _SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}
-CATEGORIES = ("secrets", "dependencies", "sast", "configuration", "auth", "other")
+CATEGORIES = ("secrets", "dependencies", "sast", "configuration", "auth", "logic", "other")
 TERMINAL_STATUSES = (ScanStatus.SUCCEEDED, ScanStatus.FAILED, ScanStatus.CANCELLED)
 
 MAX_PAGE = 100
