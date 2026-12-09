@@ -271,3 +271,94 @@ def pin_index(model: dict[str, Any] | None):
         return only
 
     return pin
+
+
+# ── Reading the map ───────────────────────────────────────────────────────────
+
+_FLOW_KIND = {
+    "http": "HTTP route",
+    "consumer": "message consumer",
+    "schedule": "scheduled task",
+    "startup": "startup hook",
+    "e2e": "end-to-end flow",
+}
+
+
+def _flow_label(f: dict[str, Any]) -> str:
+    http = f.get("http") or {}
+    if http.get("verb") and http.get("path"):
+        return f"{http['verb']} {http['path']}"
+    return str(f.get("name") or f.get("id") or "?")
+
+
+def entry_points(model: dict[str, Any] | None, node_id: str | None) -> dict[str, list[str]]:
+    """Entry points whose flow passes through `node_id`, by kind ("HTTP route": [...])."""
+    out: dict[str, list[str]] = {}
+    if not model or not node_id:
+        return out
+    for f in model.get("flows") or []:
+        steps = f.get("steps") or []
+        if f.get("entry") == node_id or any(s.get("to") == node_id or s.get("from") == node_id for s in steps):
+            kind = _FLOW_KIND.get(str(f.get("kind")), str(f.get("kind") or "flow"))
+            label = _flow_label(f)
+            if label not in out.setdefault(kind, []):
+                out[kind].append(label)
+    return out
+
+
+def describe_reach(model: dict[str, Any] | None, file_path: str | None, line: int | None) -> str | None:
+    """
+    One line for a reader (or the triage agent): the component a location is
+    in and what reaches it. None when the scan has no map.
+    """
+    if not model:
+        return None
+    node_id = pin_index(model)(file_path, line)
+    if not node_id or ":" not in node_id:
+        return "Not inside a component on the architecture map (module-level code, config or a file the map does not cover)."
+    node = next((n for n in model.get("nodes") or [] if n.get("id") == node_id), {})
+    name = node.get("label") or node.get("name") or node_id
+    kind = node.get("tag") or node.get("kind") or "component"
+    reach = entry_points(model, node_id)
+    if not reach:
+        extra = " It is marked unused." if node.get("unused") else ""
+        return f"In {name} ({kind}). No entry point on the map reaches it.{extra}"
+    parts = []
+    for k, labels in reach.items():
+        shown = ", ".join(labels[:6]) + (f" and {len(labels) - 6} more" if len(labels) > 6 else "")
+        parts.append(f"{k}s: {shown}")
+    return f"In {name} ({kind}). Reached from " + "; ".join(parts) + "."
+
+
+def summary(model: dict[str, Any], node_findings: dict[str, int] | None = None) -> dict[str, Any]:
+    """A compact digest of the map: services, entry points, outside systems, busiest components."""
+    nodes = model.get("nodes") or []
+    comps = [n for n in nodes if n.get("category") == "component"]
+    ext = [n for n in nodes if n.get("category") == "external"]
+    flows = model.get("flows") or []
+    entries: dict[str, list[str]] = {}
+    for f in flows:
+        kind = _FLOW_KIND.get(str(f.get("kind")), str(f.get("kind") or "flow"))
+        if f.get("kind") == "e2e":
+            continue
+        entries.setdefault(kind, []).append(_flow_label(f))
+    counts = node_findings or {}
+    hot = sorted(
+        ({"id": n["id"], "name": n.get("label") or n.get("name"), "kind": n.get("tag") or n.get("kind"),
+          "file": n.get("file"), "findings": counts.get(n["id"], 0)} for n in comps),
+        key=lambda c: -c["findings"],
+    )
+    return {
+        "services": [
+            {"id": s.get("id"), "name": s.get("name") or s.get("id"), "root": s.get("root") or "",
+             "stack": s.get("stack") or []}
+            for s in model.get("services") or []
+        ],
+        "components": len(comps),
+        "unused_components": sum(1 for n in comps if n.get("unused")),
+        "entry_points": entries,
+        "external": [
+            {"name": n.get("label") or n.get("name"), "kind": n.get("kind")} for n in ext
+        ],
+        "components_with_findings": [c for c in hot if c["findings"]][:15],
+    }

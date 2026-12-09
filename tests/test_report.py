@@ -267,3 +267,31 @@ def test_a_scan_with_nothing_optional_still_renders():
     assert "octo/empty" in html
     assert "no description on GitHub" in html
     assert "Detailed findings" not in html
+
+
+_MAP = {
+    "services": [{"id": "shop", "name": "shop", "root": "", "stack": ["Python", "Flask"]}],
+    "nodes": [
+        {"id": "shop:views", "category": "component", "label": "OrderViews", "tag": "CONTROLLER",
+         "file": "app/views.py", "line": 1},
+        {"id": "shop:ext:stripe", "category": "external", "kind": "external", "label": "api.stripe.com"},
+    ],
+    "flows": [{"kind": "http", "name": "POST /orders", "http": {"verb": "POST", "path": "/orders"},
+               "entry": "shop:views", "steps": []}],
+}
+
+
+def test_the_report_shows_the_architecture_map():
+    job = _job()
+    for f in job.findings:
+        f.arch_node_id = "shop:views"
+    ctx = build_report_context(job, _MAP)
+    assert ctx["architecture"]["entry_point_count"] == 1
+    # Only open findings count: three of the four.
+    assert ctx["architecture"]["components_with_findings"][0]["findings"] == 3
+    html = _render_html(ctx)
+    assert "How the code fits together" in html
+    # (paths and hosts get break points inside them, so only whole words are checked)
+    assert "HTTP routes" in html and "Talks to" in html and "OrderViews" in html and "stripe" in html
+    # A scan without a map renders as before.
+    assert "How the code fits together" not in _render_html(build_report_context(_job()))

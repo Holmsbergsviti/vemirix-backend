@@ -100,6 +100,18 @@ async def agent_cancel_scan(scan_id: str, p: AgentDep, db: DBDep):
     return await svc.cancel_scan(db, p, scan_id)
 
 
+@router.get("/scans/{scan_id}/architecture", response_model=svc.AgentArchitecture)
+async def agent_scan_architecture(
+    scan_id: str, p: AgentDep, db: DBDep, file_path: str | None = None, line: int | None = None,
+):
+    """
+    A digest of the scan's architecture map: services, entry points, outside
+    systems, components with the most findings. With `file_path` (and `line`),
+    also the component it is in and which entry points reach it. 404 without a map.
+    """
+    return await svc.scan_architecture(db, p, scan_id, file_path=file_path, line=line)
+
+
 @router.get("/scans/{scan_id}/summary", response_model=AgentScanSummary)
 async def agent_scan_summary(scan_id: str, p: AgentDep, db: DBDep):
     """Counts, the ten most severe findings, and the AI summary if the scan had one."""

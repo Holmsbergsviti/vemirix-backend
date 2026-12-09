@@ -127,6 +127,7 @@ the standard-library bridge in `scripts/mcp_stdio_bridge.py`:
 | `list_scans` | read | Recent scans, optionally for one repo |
 | `cancel_scan` | scan | Cancel a queued or running scan |
 | `get_scan_summary` | read | Counts by category, ten worst findings, AI summary + fix plan |
+| `get_architecture` | read | The scan's architecture map: services, entry points, outside systems, components with most findings; with `file_path`, what reaches that file |
 | `list_findings` | read | Severity-sorted, filterable (`min_severity`, `category`, `file_path`), paginated |
 | `get_finding` | read | One finding in full: evidence, remediation, CVE, AI triage verdict |
 | `dismiss_finding` | triage | Dismiss as `false_positive` or `accepted_risk`, with a `reason` (≥10 chars); carries to later scans |
@@ -174,6 +175,7 @@ All under `/api/v1/agent`, all with the API key.
 | GET | `/scans/{id}?wait_seconds=0` | read | long-poll up to 25 s |
 | POST | `/scans/{id}/cancel` | scan | |
 | GET | `/scans/{id}/summary` | read | |
+| GET | `/scans/{id}/architecture?file_path=&line=` | read | 404 when the scan has no map |
 | GET | `/scans/{id}/findings` | read | `min_severity`, `category`, `file_path`, `include_suppressed`, `detail`, `limit` (≤100), `offset` |
 | GET | `/findings/{id}` | read | |
 | POST | `/findings/{id}/dismiss` | triage | `{ "kind": "false_positive" \| "accepted_risk", "reason": "..." }` (reason ≥10 chars); returns the finding and the rescored scan |

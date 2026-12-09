@@ -492,7 +492,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # The triage agent reads the checkout, so this runs before cleanup.
             analysis = await engine.run(
                 canonical, repo_name=repo.full_name, repo_path=clone_dir, ignore=ignore,
-                use_ai=mode.ai,
+                use_ai=mode.ai, architecture=arch_model,
             )
 
             if await _was_cancelled(db, job):
@@ -579,7 +579,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             if is_s3_backend():
                 try:
                     full_job = await get_scan_with_findings(db, job.id)
-                    context = build_report_context(full_job)
+                    context = build_report_context(full_job, arch_model)
                     pdf_bytes = render_pdf(context)
                     storage_key = await upload_pdf(job.id, pdf_bytes)
                     job.pdf_path = storage_key

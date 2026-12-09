@@ -361,3 +361,51 @@ async def test_needs_review_keeps_the_finding_in_the_report(repo):
     loads = next(f for f in result.findings if f.title == "Use of pickle (B301)")
     assert loads.agent_verdict == "needs_review" and not loads.suppressed
     assert result.stats.needs_review == 1
+
+
+# ── Architecture map ───────────────────────────────────────────────────────
+
+_ARCH = {
+    "services": [{"id": "web", "root": ""}],
+    "nodes": [
+        {"id": "web:views", "service": "web", "category": "component", "label": "views",
+         "tag": "CONTROLLER", "file": "app/views.py", "line": 1, "endLine": 200},
+    ],
+    "flows": [
+        {"kind": "http", "name": "POST /upload", "http": {"verb": "POST", "path": "/upload"},
+         "entry": "web:views", "steps": [{"from": "actor:http", "to": "web:views"}]},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_the_brief_says_what_reaches_each_finding_and_logic_findings_are_triaged(repo):
+    provider = ScriptedProvider([
+        [("entry_points", {"path": "app/views.py", "line": 24})],
+        [("finish", {"summary": "done"})],
+    ])
+    findings = [
+        _finding("Use of pickle (B301)", 24),
+        _finding("Check-then-write race on a balance", 30, category="logic"),
+    ]
+    await TriageAgent(provider).run(repo, findings, architecture=_ARCH)
+    brief = provider.briefs[0]
+    assert "Architecture: In views (CONTROLLER). Reached from HTTP routes: POST /upload." in brief
+    assert "[logic]" in brief and "Check-then-write race" in brief
+    tool_out = provider.results[0][0].content
+    assert "POST /upload" in tool_out
+
+
+@pytest.mark.asyncio
+async def test_without_a_map_the_brief_has_no_architecture_line(repo):
+    provider = ScriptedProvider([[("entry_points", {"path": "app/views.py"})], [("finish", {})]])
+    await TriageAgent(provider).run(repo, [_finding("Use of pickle (B301)", 24)])
+    assert "Architecture:" not in provider.briefs[0]
+    assert provider.results[0][0].content == "This scan has no architecture map."
+
+
+def test_prompt_version_names_the_architecture_change():
+    from app.ai.agent.prompts import PROMPT_VERSION, TOOLS
+
+    assert PROMPT_VERSION == "triage-v2-2026-12-09"
+    assert "entry_points" in {t.name for t in TOOLS}

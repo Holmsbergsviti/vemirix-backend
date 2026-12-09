@@ -130,6 +130,13 @@ async def _summary(db, p, args):
     return await svc.scan_summary(db, p, _required(args, "scan_id"))
 
 
+async def _architecture(db, p, args):
+    return await svc.scan_architecture(
+        db, p, _required(args, "scan_id"),
+        file_path=_str(args, "file_path"), line=_int(args, "line", 0) or None,
+    )
+
+
 async def _list_findings(db, p, args):
     return await svc.list_findings(
         db, p, _required(args, "scan_id"),
@@ -229,6 +236,21 @@ TOOLS: tuple[Tool, ...] = (
         "had AI (deep mode). Start here before paging through list_findings.",
         _obj({"scan_id": _SCAN_ID}, ["scan_id"]),
         ApiKeyScope.READ, True, _summary,
+    ),
+    Tool(
+        "get_architecture", "Get the architecture map",
+        "How the scanned code fits together (from ArchLens): services, entry points (HTTP "
+        "routes, message consumers, scheduled tasks), databases and outside systems, and the "
+        "components with the most open findings. Pass file_path (and line) to learn which "
+        "component a file is in and which entry points reach it, which tells you whether a "
+        "finding there is reachable from a request. Findings carry arch_node_id, the "
+        "component or service they sit on.",
+        _obj({
+            "scan_id": _SCAN_ID,
+            "file_path": {"type": "string", "description": "A file in the repository, relative to its root."},
+            "line": {"type": "integer", "minimum": 1},
+        }, ["scan_id"]),
+        ApiKeyScope.READ, True, _architecture,
     ),
     Tool(
         "list_findings", "List findings",

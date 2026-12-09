@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from app.ai.providers.base import ToolSpec
 
-PROMPT_VERSION = "triage-v1-2026-10-14"
+PROMPT_VERSION = "triage-v2-2026-12-09"
 
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
 KINDS = ["ssrf", "path_traversal", "jwt_unverified", "injection", "deserialization", "other"]
@@ -35,6 +35,19 @@ traversal, or a JWT accepted without verifying its signature, depending on where
 the argument comes from and what options are passed. For each, either report_issue \
 (with its candidate_id) if an attacker controls the URL, path or token and nothing \
 stops them, or clear_candidate with the reason it is safe.
+
+Logic findings (category logic) are business-logic bugs found by the \
+architecture checks: a balance read, checked and written back without a lock, \
+a quantity with no lower bound, a workflow state that can be skipped. Judge them \
+the same way: exploitable when a request can trigger it and gain something \
+(money, stock, a skipped step); not_exploitable only when the code shows it \
+cannot happen (a lock, a database constraint, a check elsewhere on the path).
+
+When the scan has an architecture map, each item says which component it is in \
+and which entry points reach it (HTTP routes, message consumers, scheduled \
+tasks). Code reached from an HTTP route is reachable by whoever can call that \
+route; code no entry point reaches is weaker evidence of exposure, not proof of \
+safety. Use entry_points to ask the same about any other file and line.
 
 If you notice another clearly exploitable flaw in code you read, you may report it \
 too. Do not report style issues, missing hardening, or anything you cannot point \
@@ -92,6 +105,22 @@ TOOLS = [
                 },
             },
             "required": ["pattern"],
+            "additionalProperties": False,
+        },
+    ),
+    ToolSpec(
+        name="entry_points",
+        description=(
+            "From the scan's architecture map: the component a file and line are in, and the "
+            "entry points (HTTP routes, consumers, scheduled tasks) whose flows reach it."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path relative to the repository root."},
+                "line": {"type": "integer", "minimum": 1},
+            },
+            "required": ["path"],
             "additionalProperties": False,
         },
     ),

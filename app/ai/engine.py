@@ -72,6 +72,7 @@ class AIEngine:
         repo_path: Path | None = None,
         ignore: IgnoreRules | None = None,
         use_ai: bool = True,
+        architecture: dict | None = None,
     ) -> AnalysisResult:
         """Run all AI tasks and return the full analysis result.
 
@@ -93,7 +94,7 @@ class AIEngine:
                     provider, model_profile=profile,
                     budget=TriageBudget(max_tokens=settings.ai_triage_max_tokens),
                 )
-                result = await agent.run(repo_path, findings, ignore=ignore)
+                result = await agent.run(repo_path, findings, ignore=ignore, architecture=architecture)
                 findings, triage = result.findings, result.stats
                 if triage.steps:
                     usage.append(UsageRecord(

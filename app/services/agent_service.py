@@ -16,6 +16,7 @@ cannot be used to probe for ids elsewhere.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, SerializeAsAny
@@ -30,7 +31,9 @@ from app.core.plans import get_budget
 from app.models.api_key import ApiKeyScope
 from app.models.finding import Finding
 from app.models.repo import Repo
+from app.models.scan_architecture import ScanArchitecture
 from app.models.scan_job import ScanJob, ScanStatus
+from app.scanners.architecture import describe_reach, summary
 from app.services import scan_service, suppression_service
 from app.services.api_key_service import AgentPrincipal
 
@@ -129,6 +132,8 @@ class AgentFinding(BaseModel):
     agent_verdict: str | None
     suppressed: bool
     fingerprint: str
+    # Where it sits on the scan's architecture map: component id (has ':') or service id.
+    arch_node_id: str | None = None
 
 
 class AgentFindingDetail(AgentFinding):
@@ -172,6 +177,23 @@ class AgentScanSummary(BaseModel):
     fix_plan: str | None
 
 
+class AgentArchitecture(BaseModel):
+    scan_id: str
+    archlens_version: str | None
+    # Services with their folder and stack.
+    services: list[dict]
+    components: int
+    unused_components: int
+    # Entry points by kind ("HTTP route": ["POST /pay", ...]).
+    entry_points: dict[str, list[str]]
+    # Databases, queues, outside systems, mail servers, identity providers.
+    external: list[dict]
+    # The components holding the most open findings (id, name, kind, file, findings).
+    components_with_findings: list[dict]
+    # Set when a file was asked about: the component it is in and what reaches it.
+    reach: str | None = None
+
+
 # ── Mapping ────────────────────────────────────────────────────────────────
 
 
@@ -206,7 +228,7 @@ def finding_out(f: Finding) -> AgentFinding:
         confidence=f.confidence, title=f.title, file_path=f.file_path,
         line_start=f.line_start, line_end=f.line_end, cve_id=f.cve_id,
         cvss_score=f.cvss_score, agent_verdict=f.agent_verdict,
-        suppressed=f.suppressed, fingerprint=f.fingerprint,
+        suppressed=f.suppressed, fingerprint=f.fingerprint, arch_node_id=f.arch_node_id,
     )
 
 
@@ -474,6 +496,36 @@ async def scan_summary(db: AsyncSession, p: AgentPrincipal, scan_id: str) -> Age
         suppressed_count=len(findings) - len(live),
         executive_summary=job.executive_summary,
         fix_plan=job.fix_plan,
+    )
+
+
+async def scan_architecture(
+    db: AsyncSession, p: AgentPrincipal, scan_id: str,
+    file_path: str | None = None, line: int | None = None,
+) -> AgentArchitecture:
+    """
+    A digest of the scan's architecture map (ArchLens): services, entry points,
+    outside systems, and the components with the most open findings. With
+    `file_path`, also which component that file is in and what reaches it.
+    """
+    p.require(ApiKeyScope.READ)
+    job = await _load_scan(db, p, scan_id)
+    arch = await db.scalar(select(ScanArchitecture).where(ScanArchitecture.scan_job_id == job.id))
+    if arch is None:
+        raise NotFoundError("This scan has no architecture map.")
+    model = json.loads(arch.model)
+    counts: dict[str, int] = {}
+    rows = await db.execute(
+        select(Finding.arch_node_id, func.count())
+        .where(Finding.scan_job_id == job.id, Finding.suppressed.is_(False), Finding.arch_node_id.is_not(None))
+        .group_by(Finding.arch_node_id)
+    )
+    for node_id, n in rows.all():
+        counts[node_id] = n
+    digest = summary(model, counts)
+    return AgentArchitecture(
+        scan_id=job.id, archlens_version=arch.archlens_version, **digest,
+        reach=describe_reach(model, file_path, line) if file_path else None,
     )
 
 
