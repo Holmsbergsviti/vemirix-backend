@@ -24,16 +24,16 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 09.12.2026 against `evals/corpus` and `evals/history` (21 cases, 115
+Recorded 09.12.2026 against `evals/corpus` and `evals/history` (22 cases, 121
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
 | **Precision** | **100%** | |
-| **Recall** | **100%** | 115 of 115 real issues found. |
+| **Recall** | **100%** | 121 of 121 real issues found. |
 | F1 | 100% | |
 | Reports per issue | 1.00 | |
-| True positives | 115 | |
+| True positives | 121 | |
 | False negatives | 0 | |
 | False positives | 0 | |
 | Duplicates | 0 | |
@@ -49,7 +49,12 @@ placeholder and redirect handling are in `docs/scanning.md` under *Static
 analysis outside Python*. On eventdesk itself the five missed classes are now
 found and the seven false positives are gone.
 
-The case before it, added on 08.12.2026, is `sast_flask_rentals`, a Flask rental app
+A second case from the same report, `sast_js_eventdesk`, uses other shapes:
+helpers named `mergeDeep`/`cloneDeep` (the clone copies into a fresh `{}` and
+must stay quiet), a token header held in `head`, an ALL-CAPS allow-list before a
+dynamic SET, and a sign-in redirect through `safeReturnTo()`.
+
+The case before them, added on 08.12.2026, is `sast_flask_rentals`, a Flask rental app
 shaped like the "toolshed" repository whose owner checked a Vemirix report
 against six known vulnerabilities. Before the fix it scored 1 of 5 found and
 1 false positive: the SQL injection was missed (the query is assembled from an

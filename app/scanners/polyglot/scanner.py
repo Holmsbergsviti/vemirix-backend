@@ -91,9 +91,31 @@ def _fixed_host(after_call: str, constants: dict[str, str]) -> bool:
 
 def _header_is_literal(matched: str, lineno: int, ctx: FileContext) -> bool:
     """The header whose `alg` is read was written by this code, not decoded from a token."""
-    m = re.search(r"\$?(\w*(?:[Hh]eader|[Hh]dr|HEADER)\w*)(?:\.alg|\[|->alg|\.get)", matched)
+    m = re.search(r"\$?(\w*(?:[Hh]eader|[Hh]dr|HEADER)\w*|(?:jwt|token|jws)?[Hh]ead)(?:\.alg|\[|->alg|\.get)", matched)
     found = ctx.assigned_from(m.group(1), lineno) if m else None
     return bool(found and re.match(r"\s*(?:\{|new\s+(?:Hash|Dictionary|HashMap)|array\s*\(|\[\s*['\"]alg)", found[1]))
+
+
+_BARE_MERGE_CALL = re.compile(r"(?<![\w$.])(deepmerge|mergeDeep|defaultsDeep|setValue|setByPath|setPath)\s*\(")
+
+
+def _without_own_merge_calls(findings: list[RawFinding], files: list[SourceFile]) -> list[RawFinding]:
+    """
+    A `mergeDeep(...)` the repository defines itself is judged by its body
+    (structure.prototype_pollution, VX-JS-PROTO-MERGE), not by its name: a
+    guarded merge is fine, and an unguarded one is reported once, at the call.
+    """
+    own = {fn.name for src in files if src.language == "javascript" for fn in src.defs}
+    if not own:
+        return findings
+    out = []
+    for f in findings:
+        if f.extra.get("test_id") == "VX-JS-PROTO":
+            m = _BARE_MERGE_CALL.search(f.evidence or "")
+            if m and m.group(1) in own:
+                continue
+        out.append(f)
+    return out
 
 
 _RULES_BY_LANGUAGE: dict[str, tuple[Rule, ...]] = {
@@ -148,7 +170,7 @@ class PolyglotSASTScanner(ScannerBase):
             ctx = contexts[src.rel] = flows[src.rel].context(src)
             findings.extend(self._scan_lines(src, ctx, validators))
         findings.extend(self._structural(files, contexts, self._templates()))
-        return findings
+        return _without_own_merge_calls(findings, files)
 
     def _templates(self) -> list[tuple[str, str, list[str]]]:
         """(path, engine, lines) of server-side templates, for their raw output."""

@@ -1,0 +1,8 @@
+<%- include('partials/head') %>
+<h1><%= event.title %></h1>
+<div class="description"><%- descriptionHtml %></div>
+<ul class="reviews">
+<% reviews.forEach((r) => { %>
+  <li><%- r.html %></li>
+<% }) %>
+</ul>

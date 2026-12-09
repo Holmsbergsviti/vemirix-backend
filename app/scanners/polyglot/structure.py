@@ -49,6 +49,20 @@ _PROTO_GUARD = re.compile(
 )
 
 
+_WRITE_BASE = re.compile(r"(?<![\w$.\]])([A-Za-z_$][\w$]*)\s*\[\s*[\w$]+\s*\]\s*=(?![=>])")
+
+
+def _writes_only_fresh_objects(text: str) -> bool:
+    """Every `x[key] = ...` writes into a local made here as `{}` or `[]`."""
+    bases = _WRITE_BASE.findall(text)
+    if not bases or len(bases) != len(_COMPUTED_WRITE.findall(text)):
+        return False  # some write goes through a member chain (`a.b[k] =`, `t[k][j] =`)
+    return all(
+        re.search(rf"\b(?:const|let|var)\s+{re.escape(b)}\s*=\s*(?:\{{\s*\}}|\[\s*\])", text)
+        for b in set(bases)
+    )
+
+
 def unsafe_mergers(files: list[SourceFile]) -> dict[str, FunctionDef]:
     """JavaScript functions that copy keys into an object without a prototype guard."""
     found: dict[str, FunctionDef] = {}
@@ -66,6 +80,8 @@ def unsafe_mergers(files: list[SourceFile]) -> dict[str, FunctionDef]:
                 continue
             if not (_KEY_WALK.search(text) and _COMPUTED_WRITE.search(text)):
                 continue
+            if _writes_only_fresh_objects(text):
+                continue  # cloneDeep: copies into a new {} and never walks into the caller's object
             if _PROTO_GUARD.search(text):
                 continue
             found.setdefault(fn.name, fn)

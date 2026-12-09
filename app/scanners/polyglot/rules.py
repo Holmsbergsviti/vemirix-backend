@@ -103,7 +103,7 @@ RULES: tuple[Rule, ...] = (
 
     Rule(
         "VX-JWT-ALG-HEADER", ALL, "JWT checked with the algorithm the token names",
-        _r(r"(?:[(,]\s*|\balgorithms?\s*[:=]\s*\[?\s*|\bgetInstance\s*\(\s*)(?:[\w$]+\.)?\$?\w*(?:[Hh]eader|[Hh]dr|HEADER)\w*"
+        _r(r"(?:[(,]\s*|\balgorithms?\s*[:=]\s*\[?\s*|\bgetInstance\s*\(\s*)(?:[\w$]+\.)?\$?(?:\w*(?:[Hh]eader|[Hh]dr|HEADER)\w*|(?:jwt|token|jws)?[Hh]ead)"
            r"(?:\.alg\b|\[\s*['\"]alg['\"]\s*\]|->alg\b|\.get\(\s*['\"]alg['\"]\s*\))(?!\s*(?:[!=]==?|\.(?:equals|Equals)\b|\bin\b))"),
         "critical", 347,
         "The header is part of the token, so the attacker picks the algorithm used to "
@@ -226,7 +226,8 @@ RULES: tuple[Rule, ...] = (
         "Copy the fields a user may change by name, from a fixed allow-list "
         "(`const { name, bio } = req.body`, `_.pick(req.body, ['name', 'bio'])`), or "
         "validate the body against a schema that strips unknown keys.",
-        unless=_r(r"\b(?:pick|omit)\s*\(|\[\s*['\"]\w+['\"]\s*,\s*['\"]\w+['\"]"),
+        unless=_r(r"\b(?:pick|omit)\s*\(|\[\s*['\"]\w+['\"]\s*,\s*['\"]\w+['\"]"
+                 r"|\.filter\s*\([^;]*?\b[A-Z][A-Z0-9_]{2,}\s*\.\s*(?:includes|has|indexOf)\s*\("),
         confidence="high",
     ),
     Rule(

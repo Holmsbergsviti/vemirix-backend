@@ -522,3 +522,64 @@ def test_template_raw_output_resolved_against_bindings(tmp_path):
     hits = PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan()
     raw = sorted(f.line_start for f in hits if f.extra["test_id"] == "VX-JS-XSS-TEMPLATE")
     assert raw == [3, 4]
+
+
+# ── Second eventdesk-shaped case: other spellings of the same bugs ───────────
+
+def test_token_header_named_head_picks_the_algorithm():
+    code = (
+        "function check(t) {\n"
+        "  const [h, p] = t.split('.');\n"
+        "  const head = JSON.parse(Buffer.from(h, 'base64url'));\n"
+        "  return mac(head.alg, `${h}.${p}`);\n"
+        "}\n"
+        "function issue(c) {\n"
+        "  const head = { alg: 'HS256' };\n"
+        "  return mac(head.alg, c);\n"
+        "}\n"
+    )
+    hits = [(f.extra["test_id"], f.line_start) for f in PolyglotSASTScanner(Path("."), ignore=IgnoreRules())
+            .scan_text(code, "javascript", "src/t.js")]
+    assert ("VX-JWT-ALG-HEADER", 4) in hits
+    assert ("VX-JWT-ALG-HEADER", 8) not in hits
+
+
+def test_body_keys_filtered_by_constant_allow_list_are_not_mass_assignment():
+    code = (
+        "const EDITABLE = ['name', 'bio', 'phone'];\n"
+        "const a = Object.keys(req.body).filter((k) => EDITABLE.includes(k));\n"
+        "const b = Object.keys(req.body).filter((k) => cols.includes(k));\n"
+    )
+    hits = [(f.extra["test_id"], f.line_start) for f in PolyglotSASTScanner(Path("."), ignore=IgnoreRules())
+            .scan_text(code, "javascript", "src/r.js")]
+    assert ("VX-JS-MASS", 3) in hits
+    assert ("VX-JS-MASS", 2) not in hits
+
+
+def test_own_merge_helper_reported_once_and_clone_stays_quiet(tmp_path):
+    lib = tmp_path / "src" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "merge.js").write_text(
+        "function mergeDeep(target, source) {\n"
+        "  for (const key of Object.keys(source)) {\n"
+        "    if (typeof source[key] === 'object') { target[key] = target[key] || {}; mergeDeep(target[key], source[key]); }\n"
+        "    else target[key] = source[key];\n"
+        "  }\n"
+        "  return target;\n"
+        "}\n"
+        "function cloneDeep(value) {\n"
+        "  const out = {};\n"
+        "  for (const key of Object.keys(value)) out[key] = cloneDeep(value[key]);\n"
+        "  return out;\n"
+        "}\n"
+        "module.exports = { mergeDeep, cloneDeep };\n"
+    )
+    (tmp_path / "src" / "app.js").write_text(
+        "const { mergeDeep, cloneDeep } = require('./lib/merge');\n"
+        "app.post('/a', (req, res) => { mergeDeep(prefs, req.body); res.json(prefs); });\n"
+        "app.post('/b', (req, res) => { res.json(cloneDeep(req.body)); });\n"
+    )
+    hits = sorted((f.extra["test_id"], f.file_path, f.line_start)
+                  for f in PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan()
+                  if "PROTO" in f.extra["test_id"])
+    assert hits == [("VX-JS-PROTO-MERGE", "src/app.js", 2)]

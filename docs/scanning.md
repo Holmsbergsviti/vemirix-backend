@@ -572,6 +572,22 @@ not read.
 
 Scanning takes about 1.7x as long: WordPress core 11s before, 19s after.
 
+### Other spellings of the same JavaScript bugs
+
+A second eventdesk-shaped case (`evals/corpus/sast_js_eventdesk`, 09.12.2026)
+spells the bugs above differently; three small changes cover it:
+
+- `VX-JWT-ALG-HEADER` also reads a header held in `head` (`mac(head.alg, ...)`),
+  and stays quiet when `head` is an object literal written by the code.
+- `VX-JS-MASS` stays quiet when body keys pass `.filter(k => EDITABLE.includes(k))`
+  against an UPPER_CASE constant.
+- A merge helper the repository defines is judged by its body
+  (`VX-JS-PROTO-MERGE`, at the call with request input), not by the name-based
+  `VX-JS-PROTO` line rule, so it is reported once. A helper whose every
+  `x[key] =` writes into a local it created as `{}` or `[]` (a clone) is not a
+  merge: this removed 2 findings on Parse Server (`redactBuffers`). Nothing else
+  changed on the 8 JavaScript repositories.
+
 ## Python request-flow checks
 
 Bandit has no rule for SSRF, path traversal or an unverified JWT, because each
