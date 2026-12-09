@@ -9,8 +9,7 @@
 <link rel="stylesheet" href="report.css">
 <style>
   @page {
-    @top-right { content: "{{ repo_name|css_string }}"; }
-    @bottom-left { content: "Confidential · Report {{ scan_id[:8]|css_string }}"; }
+    @bottom-left { content: "{{ app_name }} security report  ·  {{ repo_name|css_string }}"; }
   }
 </style>
 </head>
@@ -24,41 +23,129 @@
   "minimal": "No meaningful issues were found in the areas checked.",
 }[band] if band in ["critical", "high", "moderate", "low", "minimal"] else "" %}
 {%- set report_date = finished_at or generated_at %}
+{%- set sev_names = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"} %}
 
-<!-- ═══ Cover ═══════════════════════════════════════════════════════════ -->
-<div class="cover">
-  <div class="brand"><span class="mark">■</span> {{ app_name }}</div>
+{#- One finding's location line: file:line, then the component it sits in. #}
+{%- macro location(f) -%}
+  {%- if f.file_path -%}
+    <code class="loc">{{ f.file_path|breakable }}{% if f.line_start %}:{{ f.line_start }}{% endif %}</code>
+  {%- else -%}
+    <span class="muted">Not file-specific</span>
+  {%- endif -%}
+  {%- if f.arch_node_id and component_names.get(f.arch_node_id) %} <span class="where">{{ component_names[f.arch_node_id]|breakable }}</span>{% endif -%}
+{%- endmacro %}
 
-  <div class="kicker">Security assessment report</div>
-  <h1>{{ repo_name }}</h1>
-  <div class="subtitle">
-    {% if repo_description %}{{ repo_description }}{% else %}Source code and dependency review{% endif %}
-  </div>
-
-  <div class="cover-score band-{{ band }}">
-    <div class="score band-{{ band }}">{{ risk_score }}<small> / 100</small></div>
-    <div>
-      <div class="band band-{{ band }}">{{ risk_label }} risk</div>
-      <div class="explain">
-        {{ findings_count }} open finding{{ "" if findings_count == 1 else "s" }}:
-        {{ critical_count }} critical, {{ high_count }} high, {{ medium_count }} medium,
-        {{ low_count }} low{% if info_count %}, {{ info_count }} informational{% endif %}.
-        {{ band_text }}
-      </div>
-    </div>
-  </div>
-
-  <div class="cover-meta">
-    <span>Date: {{ report_date.strftime('%d %B %Y') }}</span>
-    {% if commit_hash %}<span>Commit: <code>{{ commit_hash[:12] }}</code></span>{% endif %}
-    <span>Report ID: {{ scan_id[:8] }}</span>
+<!-- ═══ Cover band + summary (first page) ═══════════════════════════════ -->
+<div class="band-top">
+  <div class="kicker">{{ app_name }}</div>
+  <div class="title">Security report</div>
+  <div class="repo">{{ repo_name|breakable }}</div>
+  <div class="source">
+    {% if branch %}{{ branch|breakable }}{% endif %}{% if commit_hash %} @ {{ commit_hash[:12] }}{% endif %}
+    {% if branch or commit_hash %} · {% endif %}{{ report_date.strftime('%d %B %Y, %H:%M UTC') }}
+    · Report {{ scan_id[:8] }}
   </div>
 </div>
 
-<!-- ═══ 1. Project overview ════════════════════════════════════════════ -->
-<section>
-  <h2><span class="num">1</span>Project overview</h2>
+<div class="tiles">
+  <div class="tile score-tile band-{{ band }}">
+    <div class="value">{{ risk_score }}<small> / 100</small></div>
+    <div class="label">{{ risk_label }} risk</div>
+  </div>
+  {% for sev, n in [("critical", critical_count), ("high", high_count), ("medium", medium_count), ("low", low_count)] %}
+  <div class="tile tile-{{ sev }}">
+    <div class="value">{{ n }}</div>
+    <div class="label">{{ sev_names[sev] }}</div>
+  </div>
+  {% endfor %}
+</div>
 
+<p class="verdict">
+  {% if findings_count %}
+  {{ app_name }} found {{ findings_count }} open issue{{ "" if findings_count == 1 else "s" }} in
+  <strong>{{ repo_name|breakable }}</strong>{% if info_count %} ({{ info_count }} informational){% endif %}
+  and rates the overall risk as <strong>{{ risk_label|lower }}</strong>. {{ band_text }}
+  Each finding below says what is wrong, why it matters and how to fix it.
+  Start with the critical ones, then high.
+  {% else %}
+  {{ app_name }} found no open issues in <strong>{{ repo_name|breakable }}</strong>.
+  That does not prove the code is safe: see "How to read this report" at the end.
+  {% endif %}
+</p>
+
+{% if findings %}
+<h3 class="sub">Findings by type</h3>
+<table class="tight">
+  <thead><tr><th style="width:22mm">Worst</th><th>Type</th><th class="num">Count</th></tr></thead>
+  <tbody>
+  {% for row in by_type %}
+  <tr><td><span class="sev sev-{{ row.worst }}">{{ row.worst }}</span></td><td>{{ row.label }}</td><td class="num"><strong>{{ row.count }}</strong></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if by_file.rows %}
+<h3 class="sub">Where they are</h3>
+<table class="tight files">
+  <tbody>
+  {% for row in by_file.rows %}
+  <tr>
+    <td><code>{{ row.path|breakable }}</code></td>
+    <td class="num">{% for sev, n in row.counts %}<span class="count-{{ sev }}">{{ n }} {{ sev }}</span>{% if not loop.last %}, {% endif %}{% endfor %}</td>
+  </tr>
+  {% endfor %}
+  {% if by_file.more %}<tr><td class="muted" colspan="2">and {{ by_file.more }} more file{{ "s" if by_file.more != 1 }}</td></tr>{% endif %}
+  {% if by_file.elsewhere %}<tr><td class="muted">Not tied to one file (dependencies, the live site, git history)</td><td class="num">{{ by_file.elsewhere }}</td></tr>{% endif %}
+  </tbody>
+</table>
+{% endif %}
+
+<h3 class="sub">All findings</h3>
+<table class="tight index fixed">
+  <tbody>
+  {% for n, f in numbered %}
+  <tr>
+    <td style="width:6mm"><span class="dot dot-{{ f.severity }}"></span></td>
+    <td style="width:9mm" class="muted">#{{ n }}</td>
+    <td><a href="#F-{{ n }}">{{ f.title }}</a></td>
+    <td style="width:72mm" class="right small">{% if f.file_path %}<code>{{ f.file_path|breakable }}{% if f.line_start %}:{{ f.line_start }}{% endif %}</code>{% else %}<span class="muted">Not file-specific</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<!-- ═══ Summary and project ═════════════════════════════════════════════ -->
+<section class="new-page">
+  <h2>Summary</h2>
+  {% if executive_summary and executive_summary.overview %}
+  <p>{{ executive_summary.overview }}</p>
+  {% else %}
+  <p>
+    The scan found {{ findings_count }} open issue{{ "" if findings_count == 1 else "s" }}
+    and rates the overall risk as <strong>{{ risk_label|lower }}</strong> ({{ risk_score }} out of 100).
+    {{ band_text }}
+  </p>
+  {% endif %}
+
+  {% if executive_summary and (executive_summary.top_risks or executive_summary.immediate_actions) %}
+  <div class="two-col">
+    <div>
+      {% if executive_summary.top_risks %}
+      <h4>Top risks</h4>
+      <ul>{% for risk in executive_summary.top_risks %}<li>{{ risk }}</li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+    <div>
+      {% if executive_summary.immediate_actions %}
+      <h4>Immediate actions</h4>
+      <ul>{% for action in executive_summary.immediate_actions %}<li>{{ action }}</li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  <h2 class="spaced">Project overview</h2>
   <h4>About the project</h4>
   {% if repo_description %}
   <p>{{ repo_description }}</p>
@@ -68,12 +155,12 @@
 
   <h4>Scope of this assessment</h4>
   <p>
-    {{ app_name }} reviewed the source code of <strong>{{ repo_name }}</strong>
+    {{ app_name }} reviewed the source code of <strong>{{ repo_name|breakable }}</strong>
     {% if branch %}on branch <code>{{ branch|breakable }}</code>{% endif %}
     {% if commit_hash %}at commit <code>{{ commit_hash[:12] }}</code>{% endif %}.
     The review looks for credentials committed to the code or its history, third-party
-    packages with known vulnerabilities, insecure coding patterns, and risky
-    configuration{% if deployed_url %}, and passively checks the deployed site{% endif %}.
+    packages with known vulnerabilities, insecure coding patterns, business-logic mistakes
+    and risky configuration{% if deployed_url %}, and passively checks the deployed site{% endif %}.
     Findings are a snapshot of that commit; later changes are not covered.
   </p>
 
@@ -121,7 +208,7 @@
     {% endif %}
   </table>
   {% if architecture.components_with_findings %}
-  <table>
+  <table class="tight">
     <thead><tr><th>Component</th><th>File</th><th class="num">Findings</th></tr></thead>
     <tbody>
     {% for c in architecture.components_with_findings[:8] %}
@@ -133,156 +220,60 @@
   {% endif %}
 </section>
 
-<!-- ═══ 2. Executive summary ═══════════════════════════════════════════ -->
-<section>
-  <h2><span class="num">2</span>Executive summary</h2>
-
-  {% if executive_summary and executive_summary.overview %}
-  <p>{{ executive_summary.overview }}</p>
-  {% else %}
-  <p>
-    The scan found {{ findings_count }} open issue{{ "" if findings_count == 1 else "s" }}
-    and rates the overall risk as <strong>{{ risk_label|lower }}</strong> ({{ risk_score }} out of 100).
-    {{ band_text }}
-  </p>
-  {% endif %}
-
-  {% if executive_summary and (executive_summary.top_risks or executive_summary.immediate_actions) %}
-  <div class="two-col">
-    <div>
-      {% if executive_summary.top_risks %}
-      <h4>Top risks</h4>
-      <ul>
-        {% for risk in executive_summary.top_risks %}<li>{{ risk }}</li>{% endfor %}
-      </ul>
-      {% endif %}
-    </div>
-    <div>
-      {% if executive_summary.immediate_actions %}
-      <h4>Immediate actions</h4>
-      <ul>
-        {% for action in executive_summary.immediate_actions %}<li>{{ action }}</li>{% endfor %}
-      </ul>
-      {% endif %}
-    </div>
-  </div>
-  {% endif %}
-
-  <div class="two-col">
-    <div>
-      <h4>Findings by severity</h4>
-      <table>
-        <thead><tr><th>Severity</th><th class="num">Count</th></tr></thead>
-        <tbody>
-          <tr><td><span class="sev sev-critical">Critical</span></td><td class="num">{{ critical_count }}</td></tr>
-          <tr><td><span class="sev sev-high">High</span></td><td class="num">{{ high_count }}</td></tr>
-          <tr><td><span class="sev sev-medium">Medium</span></td><td class="num">{{ medium_count }}</td></tr>
-          <tr><td><span class="sev sev-low">Low</span></td><td class="num">{{ low_count }}</td></tr>
-          {% if info_count %}<tr><td><span class="sev sev-info">Info</span></td><td class="num">{{ info_count }}</td></tr>{% endif %}
-          <tr><td><strong>Total</strong></td><td class="num"><strong>{{ findings_count }}</strong></td></tr>
-        </tbody>
-      </table>
-    </div>
-    <div>
-      <h4>Findings by type</h4>
-      {% if category_counts %}
-      <table>
-        <thead><tr><th>Type</th><th class="num">Count</th></tr></thead>
-        <tbody>
-          {% for label, n in category_counts %}<tr><td>{{ label }}</td><td class="num">{{ n }}</td></tr>{% endfor %}
-        </tbody>
-      </table>
-      {% else %}
-      <p class="muted">No findings.</p>
-      {% endif %}
-    </div>
-  </div>
-</section>
-
 {% if findings %}
-<!-- ═══ 3. Findings overview ═══════════════════════════════════════════ -->
+<!-- ═══ Detailed findings, one band per severity ════════════════════════ -->
 <section class="new-page">
-  <h2><span class="num">3</span>Findings overview</h2>
-  <p class="muted small">Ordered by severity. Each ID links to the full write-up in section 4.</p>
-  <table class="fixed">
-    <thead>
-      <tr><th style="width:12mm">ID</th><th style="width:19mm">Severity</th><th>Finding</th><th style="width:62mm">Location</th></tr>
-    </thead>
-    <tbody>
-      {% for f in findings %}
-      <tr>
-        <td><a href="#F-{{ loop.index }}" class="muted">F-{{ "%02d"|format(loop.index) }}</a></td>
-        <td><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span></td>
-        <td>{{ f.title }}</td>
-        <td class="small">
-          {% if f.file_path %}<code>{{ f.file_path|breakable }}{% if f.line_start %}:{{ f.line_start }}{% endif %}</code>{% else %}<span class="muted">Not file-specific</span>{% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</section>
+  <h2>Detailed findings</h2>
+  {% for sev, items in severity_groups %}
+  <div class="group-head group-{{ sev }}">
+    <span class="name">{{ sev_names[sev] }}</span>
+    <span class="count">{{ items|length }} finding{{ "s" if items|length != 1 }}</span>
+  </div>
 
-<!-- ═══ 4. Detailed findings ═══════════════════════════════════════════ -->
-<section class="new-page">
-  <h2><span class="num">4</span>Detailed findings</h2>
-
-  {% for f in findings %}
-  <div class="finding" id="F-{{ loop.index }}">
-    <div class="finding-head">
-      <h3><span class="fid">F-{{ "%02d"|format(loop.index) }}</span>{{ f.title }}</h3>
-      <table class="facts">
-        <tr><th>Severity</th><td><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span></td></tr>
-        <tr><th>Type</th><td>{{ category_labels.get(f.category, f.category|capitalize) }}</td></tr>
-        {% if f.file_path %}
-        <tr><th>Location</th><td><code>{{ f.file_path|breakable }}</code>{% if f.line_start %}, line {{ f.line_start }}{% if f.line_end and f.line_end != f.line_start %}–{{ f.line_end }}{% endif %}{% endif %}</td></tr>
-        {% endif %}
-        {% if f.commit_sha %}
-        <tr><th>Found in commit</th><td><code>{{ f.commit_sha[:12] }}</code> <span class="muted">(git history)</span></td></tr>
-        {% endif %}
-        {% if f.cve_id %}
-        <tr><th>Reference</th><td>{{ f.cve_id }}{% if f.cvss_score %} <span class="muted">· CVSS {{ "%.1f"|format(f.cvss_score) }}</span>{% endif %}</td></tr>
-        {% endif %}
-        <tr><th>Confidence</th><td>{{ (f.confidence * 100)|round|int }}%</td></tr>
-        {% if f.agent_reported %}
-        <tr><th>Source</th><td>AI triage <span class="muted">(not reported by a scanner)</span></td></tr>
-        {% elif f.agent_verdict %}
-        <tr><th>AI triage</th><td>{{ f.agent_verdict|replace("_", " ") }}</td></tr>
-        {% endif %}
-      </table>
+  {% for n, f in items %}
+  <div class="card card-{{ f.severity }}" id="F-{{ n }}">
+    <div class="card-head">
+      <div class="card-title"><span class="fid">#{{ n }}</span> {{ f.title }} <span class="sev sev-{{ f.severity }}">{{ f.severity }}</span></div>
+      <div class="card-loc">{{ location(f) }}</div>
+      <div class="card-facts">
+        {{ category_labels.get(f.category, f.category|capitalize) }}
+        · {{ (f.confidence * 100)|round|int }}% confidence
+        {% if f.cve_id %} · {{ f.cve_id }}{% if f.cvss_score %} (CVSS {{ "%.1f"|format(f.cvss_score) }}){% endif %}{% endif %}
+        {% if f.commit_sha %} · in git history, commit <code>{{ f.commit_sha[:12] }}</code>{% endif %}
+        {% if f.agent_reported %} · found by AI triage
+        {% elif f.agent_verdict %} · AI triage: {{ f.agent_verdict|replace("_", " ") }}{% endif %}
+      </div>
     </div>
 
-    <h4>Description</h4>
     <p>{{ f.description }}</p>
 
     {% if f.evidence %}
-    <h4>Evidence</h4>
-    <pre class="evidence">{{ f.evidence }}</pre>
+    {%- set ev_lines = f.evidence.rstrip("\n").split("\n") %}
+    {%- set numbered_ev = f.line_start and ev_lines|length == ((f.line_end or f.line_start) - f.line_start + 1) %}
+    <pre class="evidence">{% for line in ev_lines %}{% if numbered_ev %}<span class="ln">{{ f.line_start + loop.index0 }}</span>{% endif %}{{ line }}{% if not loop.last %}
+{% endif %}{% endfor %}</pre>
     {% endif %}
 
-    {% if f.agent_rationale %}
-    <h4>Triage</h4>
-    <p>{{ f.agent_rationale }}</p>
-    {% endif %}
-
-    {% if f.ai_explanation %}
-    <h4>Analysis</h4>
-    <div class="callout"><p>{{ f.ai_explanation }}</p></div>
+    {% if f.agent_rationale or f.ai_explanation %}
+    <h4>Why it matters</h4>
+    {% if f.ai_explanation %}<p>{{ f.ai_explanation }}</p>{% endif %}
+    {% if f.agent_rationale %}<p>{{ f.agent_rationale }}</p>{% endif %}
     {% endif %}
 
     {% if f.remediation %}
     <h4>How to fix</h4>
-    <div class="callout fix"><p>{{ f.remediation }}</p></div>
+    <p>{{ f.remediation }}</p>
     {% endif %}
   </div>
+  {% endfor %}
   {% endfor %}
 </section>
 {% endif %}
 
 {% if fix_plan and fix_plan.steps %}
-<!-- ═══ 5. Remediation plan ════════════════════════════════════════════ -->
+<!-- ═══ Remediation plan ═══════════════════════════════════════════════ -->
 <section class="new-page">
-  <h2><span class="num">5</span>Remediation plan</h2>
+  <h2>Remediation plan</h2>
   {% if fix_plan.summary %}<p>{{ fix_plan.summary }}</p>{% endif %}
   <ol class="plan">
     {% for step in fix_plan.steps|sort(attribute="order") %}
@@ -299,10 +290,10 @@
 
 <!-- ═══ Appendix ═══════════════════════════════════════════════════════ -->
 <section class="new-page">
-  <h2><span class="num">A</span>How to read this report</h2>
+  <h2>How to read this report</h2>
 
   <h4>Severity levels</h4>
-  <table>
+  <table class="tight">
     <thead><tr><th style="width:22mm">Level</th><th>Meaning</th></tr></thead>
     <tbody>
       <tr><td><span class="sev sev-critical">Critical</span></td><td>Directly exploitable with serious impact, such as a live credential or remote code execution. Fix now.</td></tr>
@@ -329,9 +320,9 @@
 
   <h4>Limitations</h4>
   <p>
-    Automated analysis cannot prove the absence of vulnerabilities. Business-logic flaws,
-    issues in infrastructure outside the repository, and anything introduced after the
-    scanned commit are out of scope.
+    Automated analysis cannot prove the absence of vulnerabilities. Business-logic checks
+    catch known mistake patterns, not every flaw; issues in infrastructure outside the
+    repository, and anything introduced after the scanned commit, are out of scope.
   </p>
 </section>
 

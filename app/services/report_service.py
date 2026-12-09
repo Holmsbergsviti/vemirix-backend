@@ -170,6 +170,7 @@ def build_report_context(job: ScanJob, architecture: dict | None = None) -> dict
 
     categories = Counter(f.category for f in sorted_findings)
     repo = job.repo
+    numbered = list(enumerate(sorted_findings, start=1))
 
     return {
         "repo_name": job.repo.full_name if job.repo else "Unknown Repository",
@@ -203,8 +204,74 @@ def build_report_context(job: ScanJob, architecture: dict | None = None) -> dict
         "executive_summary": exec_summary,
         "fix_plan": fix_plan,
         "architecture": _architecture_context(architecture, findings),
+        # The layout of the first page and the finding cards (the ArchLens
+        # report's shape): numbered findings grouped by severity, a table by
+        # type and one by file, and the component each finding sits in.
+        "numbered": numbered,
+        "severity_groups": [
+            (sev, [(n, f) for n, f in numbered if f.severity == sev])
+            for sev in _SEVERITIES
+            if any(f.severity == sev for f in sorted_findings)
+        ],
+        "by_type": _by_type(sorted_findings),
+        "by_file": _by_file(sorted_findings),
+        "component_names": _component_names(architecture),
         "app_name": "Vemirix",
     }
+
+
+def _by_type(findings: list) -> list[dict]:
+    """One row per kind of issue, worst first: label, worst severity, how many."""
+    rank = {sev: i for i, sev in enumerate(_SEVERITIES)}
+    rows: dict[str, dict] = {}
+    for f in findings:
+        row = rows.setdefault(f.category, {
+            "label": _CATEGORY_LABELS.get(f.category, f.category.capitalize()),
+            "worst": f.severity, "count": 0,
+        })
+        row["count"] += 1
+        if rank.get(f.severity, 9) < rank.get(row["worst"], 9):
+            row["worst"] = f.severity
+    return sorted(rows.values(), key=lambda r: (rank.get(r["worst"], 9), -r["count"]))
+
+
+def _by_file(findings: list, limit: int = 12) -> dict:
+    """Files with the most findings, each with its count per severity."""
+    files: dict[str, Counter] = {}
+    elsewhere = 0
+    for f in findings:
+        if not f.file_path:
+            elsewhere += 1
+            continue
+        files.setdefault(f.file_path, Counter())[f.severity] += 1
+    rank = {sev: i for i, sev in enumerate(_SEVERITIES)}
+    ordered = sorted(
+        files.items(),
+        key=lambda kv: (min(rank.get(s, 9) for s in kv[1]), -sum(kv[1].values()), kv[0]),
+    )
+    return {
+        "rows": [
+            {"path": path, "counts": [(s, c[s]) for s in _SEVERITIES if c[s]]}
+            for path, c in ordered[:limit]
+        ],
+        "more": max(0, len(ordered) - limit),
+        "elsewhere": elsewhere,
+    }
+
+
+def _component_names(model: dict | None) -> dict[str, str]:
+    """Map node id -> the name a reader knows it by ("InvoiceService")."""
+    if not model:
+        return {}
+    names = {
+        str(s.get("id")): str(s.get("name") or s.get("id"))
+        for s in model.get("services") or []
+        if s.get("id")
+    }
+    for n in model.get("nodes") or []:
+        if n.get("id") and n.get("category") == "component":
+            names[str(n["id"])] = str(n.get("label") or n.get("name") or n["id"])
+    return names
 
 
 # _risk_label used to live here as a third copy of the band thresholds, beside
