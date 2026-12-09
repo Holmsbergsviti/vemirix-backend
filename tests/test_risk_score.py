@@ -144,16 +144,18 @@ def test_band_matches_score(findings, band):
     assert compute_risk_score(findings).label == band
 
 
-def test_band_never_names_a_worse_level_than_any_finding():
+def test_no_critical_means_no_critical_score():
     """
-    Six highs score in the 90s. Labelling that "Critical risk" above a count of
-    "0 critical" read as a contradiction (toolshed report, Dec 2026): the band
-    is capped at the worst severity, the number is not.
+    Six highs scored 91 under version 2, above one leaked live credential (81),
+    while the report said "0 critical" (toolshed, Dec 2026). The score is now
+    capped at the top of the worst severity's band and still moves with fixes.
     """
-    breakdown = compute_risk_score(repo(high=6, low=1))
-    assert breakdown.score >= 80
-    assert breakdown.label == "High"
-    assert compute_risk_score(repo(medium=40)).label in ("Minimal", "Low", "Moderate")
+    six = compute_risk_score(repo(high=6, low=1))
+    assert 60 <= six.score <= 79 and six.label == "High"
+    assert compute_risk_score(repo(high=5)).score < six.score
+    assert compute_risk_score(repo(high=40)).score <= 79
+    assert compute_risk_score(repo(medium=200)).score <= 59
+    assert compute_risk_score(repo(critical=1)).score > compute_risk_score(repo(high=40)).score
     assert compute_risk_score(repo(critical=1, high=6)).label == "Critical"
 
 

@@ -49,11 +49,13 @@ change to the constants that breaks the intended meaning fails the build.
 | One leaked live credential | 81 | Critical |
 | Two leaked live credentials | 95 | Critical |
 | 42 criticals and 80 highs | 100 | Critical |
-| Six highs, nothing critical | 91 | High (band capped) |
+| Six highs, nothing critical | 76 | High |
 
-The band is capped at the worst open severity: a score of 80+ built from highs
-alone is labelled High, not Critical, because "Critical risk" above "0
-critical" reads as a contradiction. Only the label is capped, never the number.
+The score is capped at the top of the worst open severity's band: no critical
+means at most 79, no high at most 59, and so on. Before version 3, six highs
+scored 91, above one leaked live credential. The curve's constant scales with
+the cap, so a single finding scores as before and every fix still moves the
+number; only volume is held below the next band.
 
 Measured against real packages: Pygments 60, Bandit 42, rich 9, stevedore 5.
 
@@ -116,9 +118,22 @@ _CURVE_K = 30.0
 
 _SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
 
+# The highest score a repository can reach given its worst open severity: the
+# top of that severity's band. Six highs used to reach 91, above one leaked
+# live credential (81); a number in the Critical band with nothing critical
+# open is volume impersonating an emergency, which this scale exists to stop.
+_SCORE_CAP: dict[str, int] = {
+    "critical": 100,
+    "high": 79,
+    "medium": 59,
+    "low": 39,
+    "info": 19,
+}
+
 # Bumped whenever the constants or the shape above change, so a score stored
 # under an older formula is never silently compared with a newer one.
-SCORE_VERSION = 2
+# 3 (Dec 2026): capped per worst severity (_SCORE_CAP).
+SCORE_VERSION = 3
 
 
 @dataclass
@@ -214,17 +229,24 @@ def compute_risk_score(findings: list[CanonicalFinding]) -> RiskBreakdown:
             top_contributors=[],
         )
 
-    score = int(round(100 * (1 - math.exp(-_raw_total(findings) / _CURVE_K))))
-    score = max(0, min(100, score))
-
     sorted_findings = sorted(
         (f for f in findings if not getattr(f, "suppressed", False)),
         key=lambda f: (_SEVERITY_ORDER.index(f.severity), -f.confidence),
     )
+    worst = worst_severity(f.severity for f in sorted_findings)
+
+    # The curve approaches the cap for the worst severity instead of 100. The
+    # constant is scaled with the cap so the slope at zero is unchanged: one
+    # finding scores as it did, and only a pile of them is held below the
+    # next band. The score still moves with every fix.
+    cap = _SCORE_CAP.get(worst, 100) if worst else 100
+    k = _CURVE_K * cap / 100
+    score = int(round(cap * (1 - math.exp(-_raw_total(findings) / k))))
+    score = max(0, min(cap, score))
 
     return RiskBreakdown(
         score=score,
-        label=band_for_score(score, worst_severity(f.severity for f in sorted_findings)),
+        label=band_for_score(score, worst),
         critical_count=counts["critical"],
         high_count=counts["high"],
         medium_count=counts["medium"],
