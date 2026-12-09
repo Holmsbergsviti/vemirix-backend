@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
 from app.db.base import new_uuid
 from app.models.api_key import ApiKey
@@ -635,3 +636,74 @@ def test_token_bucket_refills():
         # Oversized costs are capped at the bucket, so they can succeed eventually.
         clock[0] += 120
         bucket.take("k", 500)
+
+
+# ── Architecture map ───────────────────────────────────────────────────────
+
+_ARCH_MODEL = {
+    "meta": {"mode": "single", "version": "1.0.0"},
+    "services": [{"id": "shop", "root": "", "stack": ["Python", "Flask"]}],
+    "nodes": [
+        {"id": "shop:views", "service": "shop", "category": "component", "label": "views",
+         "tag": "CONTROLLER", "file": "app/views.py", "line": 1, "endLine": 50},
+        {"id": "shop:legacy", "service": "shop", "category": "component", "label": "legacy",
+         "tag": "SERVICE", "file": "app/legacy.py", "line": 1, "unused": True},
+        {"id": "shop:db:pg", "service": "shop", "category": "external", "kind": "database", "label": "PostgreSQL"},
+    ],
+    "flows": [
+        {"kind": "http", "name": "GET /orders", "http": {"verb": "GET", "path": "/orders"},
+         "entry": "shop:views", "steps": [{"from": "shop:views", "to": "shop:db:pg"}]},
+    ],
+}
+
+
+async def _with_map(db, job: ScanJob) -> None:
+    from app.models.scan_architecture import ScanArchitecture
+
+    db.add(ScanArchitecture(scan_job_id=job.id, archlens_version="1.0.0", model=json.dumps(_ARCH_MODEL)))
+    for f in (await db.scalars(select(Finding).where(Finding.scan_job_id == job.id))).all():
+        f.arch_node_id = {"app/views.py": "shop:views", "app/legacy.py": "shop:legacy"}.get(f.file_path, "shop")
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_architecture_digest_over_rest_and_mcp(client, auth_headers, test_workspace, db_session):
+    repo = await _repo(db_session, test_workspace.id)
+    job = await _scan_with_findings(db_session, repo)
+    h = _bearer(raw := (await _key(client, auth_headers, test_workspace.id))["key"])
+
+    assert (await client.get(f"/api/v1/agent/scans/{job.id}/architecture", headers=h)).status_code == 404
+    await _with_map(db_session, job)
+
+    body = (await client.get(
+        f"/api/v1/agent/scans/{job.id}/architecture", params={"file_path": "app/views.py", "line": 3}, headers=h,
+    )).json()
+    assert body["entry_points"] == {"HTTP route": ["GET /orders"]}
+    assert body["components"] == 2 and body["unused_components"] == 1
+    assert body["external"] == [{"name": "PostgreSQL", "kind": "database"}]
+    # Only open findings count: the suppressed one in legacy.py does not.
+    assert body["components_with_findings"] == [
+        {"id": "shop:views", "name": "views", "kind": "CONTROLLER", "file": "app/views.py", "findings": 1},
+    ]
+    assert body["reach"] == "In views (CONTROLLER). Reached from HTTP routes: GET /orders."
+
+    findings = (await client.get(f"/api/v1/agent/scans/{job.id}/findings", headers=h)).json()
+    assert {f["arch_node_id"] for f in findings["items"]} >= {"shop:views", "shop"}
+
+    ok, payload = _tool_payload(await _rpc(client, raw, "tools/call", {
+        "name": "get_architecture", "arguments": {"scan_id": job.id, "file_path": "app/legacy.py"},
+    }))
+    assert ok is False
+    assert "No entry point on the map reaches it. It is marked unused." in payload["reach"]
+
+
+@pytest.mark.asyncio
+async def test_architecture_of_another_workspace_is_404(client, auth_headers, test_workspace, db_session):
+    other = Workspace(id=new_uuid(), name="Other", slug=f"o-{new_uuid()[:8]}")
+    db_session.add(other)
+    await db_session.commit()
+    repo = await _repo(db_session, other.id)
+    job = await _scan_with_findings(db_session, repo)
+    await _with_map(db_session, job)
+    h = _bearer((await _key(client, auth_headers, test_workspace.id))["key"])
+    assert (await client.get(f"/api/v1/agent/scans/{job.id}/architecture", headers=h)).status_code == 404

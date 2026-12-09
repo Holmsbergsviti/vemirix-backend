@@ -100,6 +100,37 @@
     {% endif %}
     <tr><th>Report ID</th><td><code>{{ scan_id }}</code></td></tr>
   </table>
+
+  {% if architecture %}
+  <h4>How the code fits together</h4>
+  <p>
+    {{ app_name }} mapped the application:
+    {{ architecture.services|length }} service{{ "s" if architecture.services|length != 1 }}
+    ({% for s in architecture.services %}{{ s.name|breakable }}{% if s.stack %} <span class="muted">· {{ s.stack|join(", ") }}</span>{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}),
+    {{ architecture.components }} component{{ "s" if architecture.components != 1 }}
+    and {{ architecture.entry_point_count }} entry point{{ "s" if architecture.entry_point_count != 1 }}.
+    Each finding in this report is placed on the component it lives in, so a finding behind a
+    public route can be told apart from one no request reaches.
+  </p>
+  <table class="facts">
+    {% for kind, labels in architecture.entry_points.items() %}
+    <tr><th>{{ kind[:1]|upper }}{{ kind[1:] }}s</th><td>{% for l in labels[:8] %}<code>{{ l|breakable }}</code>{% if not loop.last %}, {% endif %}{% endfor %}{% if labels|length > 8 %} <span class="muted">and {{ labels|length - 8 }} more</span>{% endif %}</td></tr>
+    {% endfor %}
+    {% if architecture.external %}
+    <tr><th>Talks to</th><td>{% for e in architecture.external[:10] %}{{ e.name|breakable }}{% if not loop.last %}, {% endif %}{% endfor %}{% if architecture.external|length > 10 %} <span class="muted">and {{ architecture.external|length - 10 }} more</span>{% endif %}</td></tr>
+    {% endif %}
+  </table>
+  {% if architecture.components_with_findings %}
+  <table>
+    <thead><tr><th>Component</th><th>File</th><th class="num">Findings</th></tr></thead>
+    <tbody>
+    {% for c in architecture.components_with_findings[:8] %}
+    <tr><td>{{ c.name|breakable }} <span class="muted small">{{ (c.kind or "")|lower }}</span></td><td><code>{{ (c.file or "")|breakable }}</code></td><td class="num">{{ c.findings }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% endif %}
 </section>
 
 <!-- ═══ 2. Executive summary ═══════════════════════════════════════════ -->

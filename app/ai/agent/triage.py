@@ -37,6 +37,7 @@ from app.ai.agent.prompts import KINDS, PROMPT_VERSION, SEVERITIES, SYSTEM, TOOL
 from app.ai.agent.workspace import RepoWorkspace, WorkspaceError
 from app.ai.providers.base import LLMProvider, ToolCall, ToolConversation, ToolResult
 from app.core.logging import get_logger
+from app.scanners.architecture import describe_reach
 from app.scanners.base import IgnoreRules
 from app.scanners.normalize import CanonicalFinding, mask_source
 
@@ -46,7 +47,7 @@ SCANNER_NAME = "ai_triage"
 
 # Findings the agent is asked about. Dependencies are judged by advisory data,
 # credentials by the secrets scanner; neither is a question about this code.
-ELIGIBLE_CATEGORIES = frozenset({"sast", "configuration"})
+ELIGIBLE_CATEGORIES = frozenset({"sast", "configuration", "logic"})
 
 _SEVERITY_ORDER = {s: i for i, s in enumerate(SEVERITIES)}
 _VERDICTS = ("exploitable", "needs_review", "not_exploitable")
@@ -168,9 +169,11 @@ class _Batch:
         ws = self.agent.ws
         parts = ["Triage these items. Code is shown with line numbers; masked values are credentials.\n"]
         for fid, f in self.findings.items():
+            reach = describe_reach(self.agent.architecture, f.file_path, f.line_start)
             parts.append(
-                f"## {fid}  [{f.severity}] {f.file_path}:{f.line_start}  {f.title}\n"
-                f"{(f.description or '').strip()[:400]}\n"
+                f"## {fid}  [{f.severity}] [{f.category}] {f.file_path}:{f.line_start}  {f.title}\n"
+                + (f"Architecture: {reach}\n" if reach else "")
+                + f"{(f.description or '').strip()[:400]}\n"
                 f"```\n{ws.excerpt(f.file_path, f.line_start - _CONTEXT_LINES, (f.line_end or f.line_start) + _CONTEXT_LINES)}\n```\n"
             )
         for cid, c in self.candidates.items():
@@ -198,6 +201,12 @@ class _Batch:
 
     def _tool_search_code(self, pattern: str, path_glob: str | None = None) -> str:
         return self.agent.ws.search(pattern, path_glob or None)
+
+    def _tool_entry_points(self, path: str, line: int | None = None) -> str:
+        if not self.agent.architecture:
+            return "This scan has no architecture map."
+        self.agent.ws.resolve(path)  # same path rules as read_file
+        return describe_reach(self.agent.architecture, path, int(line) if line else None) or ""
 
     def _tool_decide_finding(
         self, finding_id: str, verdict: str, reason: str, severity: str | None = None,
@@ -262,14 +271,17 @@ class TriageAgent:
         self.stats = TriageStats()
         self._all: list[CanonicalFinding] = []
         self._reports: list[CanonicalFinding] = []
+        self.architecture: dict | None = None
 
     async def run(
         self,
         repo_path: Path,
         findings: list[CanonicalFinding],
         ignore: IgnoreRules | None = None,
+        architecture: dict | None = None,
     ) -> TriageResult:
         self.ws = RepoWorkspace(repo_path, ignore)
+        self.architecture = architecture
         self.stats = TriageStats()
         self._all = list(findings)
         self._reports = []

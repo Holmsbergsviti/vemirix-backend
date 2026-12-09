@@ -700,6 +700,11 @@ the flow from each entry point) and runs its logic checks on every method.
   ArchLens is missing, or the run fails, the scan goes on without a map.
 - A pr-mode scan subtracts the base branch's logic findings by fingerprint,
   like every other scanner's.
+- The AI triage agent (deep mode) sees, for each item, the component it is in
+  and the entry points that reach it, has an `entry_points` tool for any other
+  file, and triages logic findings too. Agents get the same through
+  `get_architecture` (MCP) / `GET /agent/scans/{id}/architecture`, and the
+  PDF report has a "How the code fits together" part in its overview.
 
 ## Static analysis checks we disable
 

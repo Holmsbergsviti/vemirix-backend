@@ -119,7 +119,35 @@ async def get_scan_with_findings(db: AsyncSession, job_id: str) -> ScanJob:
     return job
 
 
-def build_report_context(job: ScanJob) -> dict:
+async def get_architecture_model(db: AsyncSession, job_id: str) -> dict | None:
+    """The scan's architecture map (ArchLens), or None when it has none."""
+    from app.models.scan_architecture import ScanArchitecture
+
+    raw = await db.scalar(select(ScanArchitecture.model).where(ScanArchitecture.scan_job_id == job_id))
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def _architecture_context(model: dict | None, findings: list) -> dict | None:
+    """The map's digest for the report: services, entry points, outside systems, hot spots."""
+    if not model:
+        return None
+    from app.scanners.architecture import summary
+
+    counts: dict[str, int] = {}
+    for f in findings:
+        if getattr(f, "arch_node_id", None):
+            counts[f.arch_node_id] = counts.get(f.arch_node_id, 0) + 1
+    d = summary(model, counts)
+    d["entry_point_count"] = sum(len(v) for v in d["entry_points"].values())
+    return d
+
+
+def build_report_context(job: ScanJob, architecture: dict | None = None) -> dict:
     """Build the Jinja2 template context from a completed scan job."""
     findings = [f for f in job.findings if not f.suppressed]
 
@@ -174,6 +202,7 @@ def build_report_context(job: ScanJob) -> dict:
         "generated_at": datetime.now(UTC),
         "executive_summary": exec_summary,
         "fix_plan": fix_plan,
+        "architecture": _architecture_context(architecture, findings),
         "app_name": "Vemirix",
     }
 
@@ -209,6 +238,6 @@ async def render_pdf_for_scan(db: AsyncSession, scan_id: str) -> bytes:
     import asyncio
 
     job = await get_scan_with_findings(db, scan_id)
-    context = build_report_context(job)
+    context = build_report_context(job, await get_architecture_model(db, scan_id))
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, render_pdf, context)
