@@ -524,6 +524,33 @@ not read.
 
 Scanning takes about 1.7x as long: WordPress core 11s before, 19s after.
 
+### JavaScript checks that read more than one line
+
+Added 09.12.2026 after the "eventdesk" report, which found 3 of 8 planted
+issues and where 8 of 12 findings were false. `app/scanners/polyglot/js_patterns.py`:
+
+| Rule | Reports | Stays quiet for |
+|---|---|---|
+| `VX-JS-PROTO` (high) | a recursive merge that copies every key and recurses into the destination's own value (`merge(target[key], v)`) | a guard on `__proto__` / `constructor` / `hasOwnProperty`, `Object.create(null)`, a clone into a fresh `{}` |
+| `VX-JS-HTMLGEN` (high) | a function wrapping captured text in tags (`'<b>$1</b>'`) with no escape call | a function that escapes (`escape*`, `sanitize*`, DOMPurify) first |
+| `VX-JS-REDOS` (medium) | a regex group whose body is one quantified atom and which is itself quantified: `([a-z.]+)*`, `(\d+\s?)+` | groups that start with a literal separator, `(?:-[a-z0-9]+)*` |
+| `VX-JS-JWT-ALG` (critical) | the `alg` of a decoded token header passed to the signature check | a pinned alg (`header.alg !== 'HS256'`), `algorithms: [...]` |
+| `VX-JS-MASS` (high) | `Object.assign(x, req.body)`, `create/update/new Model(req.body)`, or body keys filtered only against a list computed at run time (the table's own columns) and written into an UPDATE/INSERT | keys filtered against an array literal or UPPER_CASE constant |
+
+Fixed at the same time: a redirect to a written local path (`/events/${id}`) or
+through the project's own `safe*` / `sanitize*` / `validate*` helper is no longer
+an open redirect, and SQL text spliced from `ids.map(() => '?')` placeholders or
+from allow-listed column names is no longer SQL injection. Those were 8 false
+findings on eventdesk.
+
+On the 8 real JavaScript repositories checked (Juice Shop, Express, NodeBB,
+Parse Server, Ghost, CodiMD, NodeGoat, appsmith-docs): 4 findings fewer (three
+Express example redirects to fixed paths, one Ghost `issue.path.join` read as a
+file path) and one more, NodeGoat's deliberate ReDoS lesson. The new rules
+report nothing else there. A first version of `VX-JS-PROTO` reported nine
+clone functions in Parse Server, Ghost and three.js; requiring the recursion
+into the destination removed them.
+
 ## Python request-flow checks
 
 Bandit has no rule for SSRF, path traversal or an unverified JWT, because each

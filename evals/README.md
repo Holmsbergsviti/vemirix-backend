@@ -24,19 +24,26 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 08.12.2026 against `evals/corpus` and `evals/history` (20 cases, 107
+Recorded 09.12.2026 against `evals/corpus` and `evals/history` (21 cases, 113
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
 | **Precision** | **100%** | |
-| **Recall** | **100%** | 107 of 107 real issues found. |
+| **Recall** | **100%** | 113 of 113 real issues found. |
 | F1 | 100% | |
 | Reports per issue | 1.00 | |
-| True positives | 107 | |
+| True positives | 113 | |
 | False negatives | 0 | |
 | False positives | 0 | |
 | Duplicates | 0 | |
+
+The case added on 09.12.2026 is `sast_js_eventdesk`, an Express app shaped
+like the "eventdesk" repository its owner checked by hand. Before the fix it
+scored 2 of 6 found and 3 false positives (an allow-listed SET and an
+`IN (${placeholders})` list as SQL injection, a validated sign-in redirect);
+the rules are in `docs/scanning.md` under *JavaScript checks that read more
+than one line*. Written with the fix, so a regression guard.
 
 The case added on 08.12.2026 is `sast_flask_rentals`, a Flask rental app
 shaped like the "toolshed" repository whose owner checked a Vemirix report

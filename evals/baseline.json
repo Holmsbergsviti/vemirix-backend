@@ -1,11 +1,11 @@
 {
   "summary": {
-    "true_positives": 107,
+    "true_positives": 113,
     "false_negatives": 0,
     "false_positives": 0,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 107,
+    "reported_total": 113,
     "precision": 1.0,
     "recall": 1.0,
     "f1": 1.0,
@@ -109,6 +109,16 @@
       "reported_total": 10,
       "expected_total": 10,
       "true_positives": 10,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_js_eventdesk",
+      "reported_total": 6,
+      "expected_total": 6,
+      "true_positives": 6,
       "false_negatives": [],
       "false_positives": [],
       "duplicates": [],
