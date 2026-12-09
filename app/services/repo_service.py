@@ -7,7 +7,9 @@ Purpose:
 """
 from __future__ import annotations
 
-from sqlalchemy import select
+from dataclasses import dataclass
+
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
@@ -20,6 +22,7 @@ from app.core.errors import (
 from app.core.logging import get_logger
 from app.db.base import new_uuid
 from app.models.repo import Repo
+from app.models.scan_job import ScanJob, ScanStatus
 from app.models.user import GitHubIdentity
 from app.models.workspace import WorkspaceMember
 from app.services.github_service import GitHubService
@@ -46,7 +49,191 @@ async def list_repos(
     result = await db.execute(
         select(Repo).where(Repo.workspace_id == workspace_id, Repo.is_active.is_(True))
     )
-    return list(result.scalars().all())
+    return sorted(result.scalars().all(), key=layout_key)
+
+
+def layout_key(repo: Repo) -> tuple:
+    """
+    The workspace's own order: pinned first, then the dragged order, then the
+    rest by name. Sorted in Python so a null position sorts last the same way
+    on SQLite and PostgreSQL.
+    """
+    return (
+        not repo.pinned,
+        repo.position is None,
+        repo.position or 0,
+        repo.full_name.lower(),
+    )
+
+
+@dataclass
+class RepoStatus:
+    """What a repository list shows next to each name, read in two queries."""
+
+    latest: ScanJob | None
+    scanning: bool
+    # Risk of the last few finished scans, oldest first, all scored by the
+    # same formula as `latest` (scores from different formulas are not comparable).
+    trend: list[int]
+
+
+async def repo_statuses(db: AsyncSession, repo_ids: list[str]) -> dict[str, RepoStatus]:
+    """
+    Latest finished scan and whether one is running, for many repositories.
+
+    The list used to carry no score, so every row asked the scan-history
+    endpoint for its own: one request per repository, on every page that
+    shows the list. Callers have already checked workspace access.
+    """
+    if not repo_ids:
+        return {}
+    newest = (
+        select(ScanJob.repo_id, func.max(ScanJob.created_at).label("at"))
+        .where(ScanJob.repo_id.in_(repo_ids), ScanJob.status == ScanStatus.SUCCEEDED)
+        .group_by(ScanJob.repo_id)
+        .subquery()
+    )
+    latest = (await db.execute(
+        select(ScanJob).join(
+            newest,
+            (ScanJob.repo_id == newest.c.repo_id) & (ScanJob.created_at == newest.c.at),
+        ).where(ScanJob.status == ScanStatus.SUCCEEDED)
+    )).scalars().all()
+    running = set((await db.execute(
+        select(ScanJob.repo_id).where(
+            ScanJob.repo_id.in_(repo_ids),
+            ScanJob.status.in_((ScanStatus.QUEUED, ScanStatus.RUNNING)),
+        ).distinct()
+    )).scalars().all())
+    by_repo = {j.repo_id: j for j in latest}
+
+    history: dict[str, list[tuple[int, int | None]]] = {}
+    rows = (await db.execute(
+        select(ScanJob.repo_id, ScanJob.risk_score, ScanJob.score_version)
+        .where(
+            ScanJob.repo_id.in_(repo_ids),
+            ScanJob.status == ScanStatus.SUCCEEDED,
+            ScanJob.risk_score.is_not(None),
+        )
+        .order_by(ScanJob.created_at.desc())
+        .limit(TREND_ROW_CAP)
+    )).all()
+    for rid, score, version in rows:
+        history.setdefault(rid, []).append((score, version))
+
+    def trend_for(rid: str) -> list[int]:
+        newest_first = history.get(rid, [])
+        if not newest_first:
+            return []
+        version = newest_first[0][1]
+        same = [score for score, v in newest_first if v == version][:TREND_POINTS]
+        return list(reversed(same))
+
+    return {
+        rid: RepoStatus(latest=by_repo.get(rid), scanning=rid in running, trend=trend_for(rid))
+        for rid in repo_ids
+    }
+
+
+# Sparkline length, and a ceiling on rows read for it across a whole list.
+TREND_POINTS = 8
+TREND_ROW_CAP = 5000
+
+# Group names are headings people type; keep them short and tidy.
+MAX_GROUP_LEN = 80
+# Upper bound on one reorder or bulk edit, well above any real workspace.
+MAX_LAYOUT_BATCH = 2000
+_UNSET = object()
+
+
+def _clean_group(name: str | None) -> str | None:
+    if name is None:
+        return None
+    cleaned = " ".join(name.split())
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_GROUP_LEN:
+        raise ValidationError(f"Group names can be at most {MAX_GROUP_LEN} characters.")
+    return cleaned
+
+
+async def _workspace_repos(
+    db: AsyncSession, workspace_id: str, repo_ids: list[str]
+) -> list[Repo]:
+    """Active repositories of this workspace, in the order asked; 404 for any other id."""
+    if len(repo_ids) > MAX_LAYOUT_BATCH:
+        raise ValidationError(f"At most {MAX_LAYOUT_BATCH} repositories at a time.")
+    if len(set(repo_ids)) != len(repo_ids):
+        raise ValidationError("A repository is listed twice.")
+    found = {
+        r.id: r
+        for r in (await db.execute(
+            select(Repo).where(
+                Repo.workspace_id == workspace_id,
+                Repo.is_active.is_(True),
+                Repo.id.in_(repo_ids),
+            )
+        )).scalars().all()
+    }
+    missing = [rid for rid in repo_ids if rid not in found]
+    if missing:
+        raise NotFoundError("Repository not found.")
+    return [found[rid] for rid in repo_ids]
+
+
+async def update_layout(
+    db: AsyncSession,
+    workspace_id: str,
+    repo_ids: list[str],
+    user_id: str,
+    *,
+    pinned: bool | object = _UNSET,
+    group: str | None | object = _UNSET,
+) -> list[Repo]:
+    """
+    Pin, unpin, group or ungroup one or more repositories.
+
+    Leave an argument out to keep that setting; `group=None` ungroups.
+    Renaming a group is this call over the group's repositories.
+    """
+    await _assert_workspace_access(db, workspace_id, user_id)
+    if not repo_ids:
+        raise ValidationError("Pick at least one repository.")
+    repos = await _workspace_repos(db, workspace_id, repo_ids)
+    new_group = _clean_group(group) if group is not _UNSET else _UNSET  # type: ignore[arg-type]
+    for repo in repos:
+        if pinned is not _UNSET:
+            repo.pinned = bool(pinned)
+        if new_group is not _UNSET:
+            repo.group_name = new_group  # type: ignore[assignment]
+    logger.info(
+        "Repo layout changed", workspace_id=workspace_id, repos=len(repos),
+        pinned=None if pinned is _UNSET else pinned, grouped=new_group is not _UNSET,
+    )
+    return repos
+
+
+async def reorder_repos(
+    db: AsyncSession, workspace_id: str, repo_ids: list[str], user_id: str
+) -> list[Repo]:
+    """
+    Save a dragged order: each listed repository takes its index as position.
+
+    Repositories left out keep no position and sort after the listed ones by
+    name, so a client that only knows part of the list cannot scramble the rest.
+    """
+    await _assert_workspace_access(db, workspace_id, user_id)
+    repos = await _workspace_repos(db, workspace_id, repo_ids)
+    listed = {r.id for r in repos}
+    for index, repo in enumerate(repos):
+        repo.position = index
+    others = (await db.execute(
+        select(Repo).where(Repo.workspace_id == workspace_id, Repo.position.is_not(None))
+    )).scalars().all()
+    for repo in others:
+        if repo.id not in listed:
+            repo.position = None
+    return await list_repos(db, workspace_id, user_id)
 
 
 async def _verified_github_repo(db: AsyncSession, user_id: str, github_repo_id: int) -> dict:

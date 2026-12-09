@@ -253,7 +253,8 @@ sums of those scans' severity counts.
 ## Repos
 
 ### `GET /workspaces/{workspace_id}/repos`
-List all repos attached to this workspace.
+List all repos attached to this workspace, in the workspace's own order:
+pinned first, then the saved drag-and-drop order, then the rest by name.
 
 **Response `200`:** array of
 ```json
@@ -266,15 +267,49 @@ List all repos attached to this workspace.
   "name": "hello-world",
   "is_private": false,
   "default_branch": "main",
-  "description": "..."
+  "description": "...",
+  "deployed_url": null,
+  "pinned": false,
+  "position": 0,
+  "group": "Payments",
+  "latest_scan": {
+    "id": "uuid", "risk_score": 42, "score_version": 3,
+    "findings_count": 7, "critical_count": 0, "high_count": 2,
+    "medium_count": 4, "low_count": 1, "branch": "main",
+    "created_at": "...", "finished_at": "..."
+  },
+  "scanning": false,
+  "trend": [61, 55, 42]
 }
 ```
 
-> Two things clients get wrong here:
+> Things clients get wrong here:
 > - the response field is **`is_private`**, while the attach request below sends
 >   **`private`**;
-> - there is **no** `created_at`, and **no** last-scan or risk-score field. Last
->   scan information comes from the scan-history endpoint below.
+> - `trend` is the risk of the last (up to 8) finished scans, oldest first, only
+>   those scored by the same formula as `latest_scan`;
+> - `latest_scan` is the newest **succeeded** scan (null if none) and is only
+>   filled on this list endpoint; single-repo responses carry `null`. Full
+>   history comes from the scan-history endpoint below.
+
+### `PATCH /workspaces/{workspace_id}/repos/{repo_id}`
+Pin a repository or file it under a group. Leave a field out to keep it.
+
+```json
+{ "pinned": true, "group": "Payments" }
+```
+`"group": null` (or blank) ungroups. Group names are trimmed, at most 80
+characters. Layout is shared by everyone in the workspace.
+
+### `PATCH /workspaces/{workspace_id}/repos`
+The same for several repositories at once, e.g. to rename a group or move a
+selection into one: `{"repo_ids": ["...", "..."], "group": "Core"}`.
+Returns the whole list in order. `404` if any id is not in this workspace.
+
+### `PUT /workspaces/{workspace_id}/repos/order`
+Save a drag-and-drop order: `{"repo_ids": ["c", "a", "b"]}`. Each listed
+repository takes its index; any left out lose their place and sort after,
+by name. Returns the whole list in its new order. `422` on duplicates.
 
 ### `POST /workspaces/{workspace_id}/repos`
 Attach a GitHub repo to the workspace.
@@ -521,6 +556,24 @@ Categories: `secrets` | `dependencies` | `sast` | `configuration` | `auth` | `ot
 > The `Finding` model also has `suppressed` and `suppressed_reason` columns, but
 > `FindingOut` does not currently return them. They surface when the finding
 > lifecycle work lands (`ROADMAP.md`, v1.x).
+
+### `GET /scans/{scan_id}/compare?against={scan_id}`
+What changed since an earlier scan. The baseline is `against` (a finished scan
+of the **same repository**) or, by default, the previous finished scan of the
+same branch.
+
+```json
+{
+  "scan": { "...": "ScanJob" }, "baseline": { "...": "ScanJob or null" },
+  "new": [ { "...": "Finding" } ], "fixed": [ { "...": "Finding" } ],
+  "unchanged": 12, "score_delta": -25
+}
+```
+Findings are matched by `fingerprint`; dismissed findings count in neither
+list. With no baseline every finding is `new`. `score_delta` is null without a
+baseline, and only meaningful when both scans share a `score_version`.
+`422` if either scan is unfinished or they are the same; `404` for a scan of
+another repository.
 
 ### `POST /scans/{scan_id}/findings/{finding_id}/dismiss`
 Dismiss a finding as `false_positive` (the scanner is wrong) or

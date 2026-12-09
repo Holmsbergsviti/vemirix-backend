@@ -21,6 +21,7 @@ from app.models.scan_job import ScanStatus
 from app.services import suppression_service
 from app.services.scan_service import (
     cancel_scan,
+    compare_scan,
     create_scan_job,
     get_scan_architecture,
     get_scan_job,
@@ -265,6 +266,42 @@ async def restore_finding(scan_id: str, finding_id: str, current_user: CurrentUs
     """Count a dismissed finding again, including one the AI triage agent dismissed."""
     job, finding = await suppression_service.restore(db, scan_id, finding_id, current_user)
     return FindingChangeOut(finding=_finding_out(finding), scan=_job_out(job))
+
+
+class ScanComparisonOut(BaseModel):
+    scan: ScanJobOut
+    # Null when there is nothing earlier to compare with (everything is new).
+    baseline: ScanJobOut | None
+    new: list[FindingOut]
+    fixed: list[FindingOut]
+    unchanged: int
+    # This scan's score minus the baseline's; null without a baseline or score.
+    # Only meaningful when both scores share a score_version.
+    score_delta: int | None
+
+
+@router.get("/{scan_id}/compare", response_model=ScanComparisonOut)
+async def compare_with_earlier_scan(
+    scan_id: str, current_user: CurrentUser, db: DBDep, against: str | None = None,
+):
+    """
+    What changed since an earlier scan: findings that are `new`, ones that are
+    `fixed` (in the baseline, gone now) and a count of `unchanged`. The baseline
+    is `against` (a scan id of the same repository) or, by default, the previous
+    finished scan of the same branch. Dismissed findings count in neither list.
+    """
+    c = await compare_scan(db, scan_id, current_user.id, against)
+    delta = None
+    if c.baseline and c.job.risk_score is not None and c.baseline.risk_score is not None:
+        delta = c.job.risk_score - c.baseline.risk_score
+    return ScanComparisonOut(
+        scan=_job_out(c.job),
+        baseline=_job_out(c.baseline) if c.baseline else None,
+        new=[_finding_out(f) for f in c.new],
+        fixed=[_finding_out(f) for f in c.fixed],
+        unchanged=c.unchanged,
+        score_delta=delta,
+    )
 
 
 @router.get("/{scan_id}/architecture")

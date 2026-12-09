@@ -184,3 +184,117 @@ async def test_scan_history_carries_counts_and_finish_time(
     assert row["medium_count"] == 23
     assert row["low_count"] == 0
     assert row["finished_at"].startswith("2026-10-14T09:00")
+
+
+# ── Layout: pin, group, drag order, and the list's latest scan ─────────────
+
+
+async def _seed_repos(db_session, workspace_id: str, names: list[str]) -> list[str]:
+    from app.db.base import new_uuid
+    from app.models.repo import Repo
+
+    ids = []
+    for i, name in enumerate(names):
+        repo = Repo(
+            id=new_uuid(), workspace_id=workspace_id, github_repo_id=900000 + i + hash(name) % 1000,
+            full_name=f"acme/{name}", owner="acme", name=name,
+            is_private=False, default_branch="main",
+        )
+        db_session.add(repo)
+        ids.append(repo.id)
+    await db_session.commit()
+    return ids
+
+
+def _names(rows: list[dict]) -> list[str]:
+    return [r["name"] for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_layout_pin_group_and_order(client: AsyncClient, auth_headers, test_workspace, db_session):
+    base = f"/api/v1/workspaces/{test_workspace.id}/repos"
+    a, b, c = await _seed_repos(db_session, test_workspace.id, ["lay-a", "lay-b", "lay-c"])
+
+    def ours(rows):
+        return [r for r in rows if r["name"].startswith("lay-")]
+
+    # By name until anything is set.
+    rows = ours((await client.get(base, headers=auth_headers)).json())
+    assert _names(rows) == ["lay-a", "lay-b", "lay-c"]
+    assert rows[0]["pinned"] is False and rows[0]["group"] is None
+
+    # Drag order.
+    resp = await client.put(f"{base}/order", json={"repo_ids": [c, a, b]}, headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    assert _names(ours(resp.json())) == ["lay-c", "lay-a", "lay-b"]
+
+    # Pinned goes first; group is trimmed; an absent field is kept.
+    resp = await client.patch(f"{base}/{b}", json={"pinned": True, "group": "  Payments   team "}, headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["pinned"] is True and resp.json()["group"] == "Payments team"
+    resp = await client.patch(f"{base}/{b}", json={"pinned": False}, headers=auth_headers)
+    assert resp.json()["group"] == "Payments team"
+    await client.patch(f"{base}/{a}", json={"pinned": True}, headers=auth_headers)
+    rows = ours((await client.get(base, headers=auth_headers)).json())
+    assert _names(rows) == ["lay-a", "lay-c", "lay-b"]
+
+    # Bulk: rename a group; null ungroups.
+    resp = await client.patch(base, json={"repo_ids": [b, c], "group": "Core"}, headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    assert {r["name"]: r["group"] for r in ours(resp.json())} == {"lay-a": None, "lay-b": "Core", "lay-c": "Core"}
+    resp = await client.patch(base, json={"repo_ids": [c], "group": None}, headers=auth_headers)
+    assert {r["name"]: r["group"] for r in ours(resp.json())}["lay-c"] is None
+
+
+@pytest.mark.asyncio
+async def test_layout_refuses_other_workspaces_and_bad_input(
+    client: AsyncClient, auth_headers, test_workspace, db_session
+):
+    base = f"/api/v1/workspaces/{test_workspace.id}/repos"
+    [mine] = await _seed_repos(db_session, test_workspace.id, ["lay-mine"])
+
+    # Someone else's repository id, smuggled into my workspace's calls.
+    stranger = await _register(client, f"lay-{uuid.uuid4().hex[:6]}@example.com")
+    other_ws = (await client.get("/api/v1/workspaces", headers=stranger["headers"])).json()[0]["id"]
+    [theirs] = await _seed_repos(db_session, other_ws, ["lay-theirs"])
+
+    assert (await client.patch(f"{base}/{theirs}", json={"pinned": True}, headers=auth_headers)).status_code == 404
+    assert (await client.put(f"{base}/order", json={"repo_ids": [mine, theirs]}, headers=auth_headers)).status_code == 404
+    assert (await client.patch(base, json={"repo_ids": [theirs], "pinned": True}, headers=auth_headers)).status_code == 404
+    # And not into theirs from mine.
+    assert (await client.patch(
+        f"/api/v1/workspaces/{other_ws}/repos/{theirs}", json={"pinned": True}, headers=auth_headers,
+    )).status_code == 403
+
+    assert (await client.put(f"{base}/order", json={"repo_ids": [mine, mine]}, headers=auth_headers)).status_code == 422
+    assert (await client.patch(f"{base}/{mine}", json={"group": "x" * 81}, headers=auth_headers)).status_code == 422
+    # Whitespace-only group means no group.
+    resp = await client.patch(f"{base}/{mine}", json={"group": "   "}, headers=auth_headers)
+    assert resp.status_code == 200 and resp.json()["group"] is None
+
+
+@pytest.mark.asyncio
+async def test_list_carries_latest_scan_and_running_flag(
+    client: AsyncClient, auth_headers, test_workspace, db_session
+):
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.base import new_uuid
+    from app.models.scan_job import ScanJob
+
+    [rid] = await _seed_repos(db_session, test_workspace.id, ["lay-scanned"])
+    t0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    for i, (status, score) in enumerate([("succeeded", 80), ("succeeded", 40), ("failed", None), ("running", None)]):
+        db_session.add(ScanJob(
+            id=new_uuid(), repo_id=rid, status=status, mode="standard", risk_score=score,
+            findings_count=3, critical_count=0, high_count=1, medium_count=2, low_count=0,
+            created_at=t0 + timedelta(hours=i),
+        ))
+    await db_session.commit()
+
+    rows = (await client.get(f"/api/v1/workspaces/{test_workspace.id}/repos", headers=auth_headers)).json()
+    [row] = [r for r in rows if r["id"] == rid]
+    assert row["latest_scan"]["risk_score"] == 40  # newest *succeeded*, not the failed one
+    assert row["latest_scan"]["high_count"] == 1
+    assert row["scanning"] is True
+    assert row["trend"] == [80, 40]  # oldest first, failed and running scans left out

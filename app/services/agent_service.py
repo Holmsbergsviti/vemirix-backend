@@ -36,6 +36,7 @@ from app.models.scan_job import ScanJob, ScanStatus
 from app.scanners.architecture import describe_reach, summary
 from app.services import scan_service, suppression_service
 from app.services.api_key_service import AgentPrincipal
+from app.services.repo_service import layout_key
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 _SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}
@@ -78,6 +79,10 @@ class AgentRepo(BaseModel):
     description: str | None
     deployed_url: str | None
     last_scanned_at: str | None
+    # The workspace's own filing of the repository, so an agent can work on
+    # "the payments group" or "the pinned ones" the way the team says it.
+    pinned: bool = False
+    group: str | None = None
 
 
 class AgentScanMode(BaseModel):
@@ -247,6 +252,7 @@ def repo_out(r: Repo) -> AgentRepo:
         id=r.id, full_name=r.full_name, default_branch=r.default_branch,
         is_private=r.is_private, description=r.description, deployed_url=r.deployed_url,
         last_scanned_at=_iso(r.last_scanned_at),
+        pinned=bool(r.pinned), group=r.group_name,
     )
 
 
@@ -312,9 +318,8 @@ async def list_repos(db: AsyncSession, p: AgentPrincipal) -> list[AgentRepo]:
     result = await db.execute(
         select(Repo)
         .where(Repo.workspace_id == p.workspace_id, Repo.is_active.is_(True))
-        .order_by(Repo.full_name)
     )
-    return [repo_out(r) for r in result.scalars().all()]
+    return [repo_out(r) for r in sorted(result.scalars().all(), key=layout_key)]
 
 
 def list_modes(p: AgentPrincipal) -> list[AgentScanMode]:

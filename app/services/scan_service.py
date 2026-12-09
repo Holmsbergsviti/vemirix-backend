@@ -10,6 +10,7 @@ Purpose:
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
@@ -385,6 +386,64 @@ async def list_findings(
     job = await get_scan_job(db, job_id, user_id)
     await db.refresh(job, ["findings"])
     return [f for f in job.findings if include_suppressed or not f.suppressed]
+
+
+@dataclass
+class ScanComparison:
+    """What changed between a baseline scan and this one, by finding fingerprint."""
+
+    job: ScanJob
+    baseline: ScanJob | None
+    new: list
+    fixed: list
+    unchanged: int
+
+
+async def compare_scan(
+    db: AsyncSession, job_id: str, user_id: str, against: str | None = None
+) -> ScanComparison:
+    """
+    New, fixed and unchanged findings against an earlier scan of the repository.
+
+    The baseline is `against` (any succeeded scan of the same repository), or
+    by default the newest succeeded scan of the same branch before this one.
+    With none, every finding counts as new. Dismissed findings count in neither.
+    """
+    job = await get_scan_job(db, job_id, user_id)
+    if job.status != ScanStatus.SUCCEEDED:
+        raise ValidationError("Only a finished scan can be compared.")
+
+    if against:
+        baseline = await db.scalar(select(ScanJob).where(ScanJob.id == against))
+        # Same repository only: access to one repo says nothing about another.
+        if not baseline or baseline.repo_id != job.repo_id:
+            raise NotFoundError("Scan to compare against not found.")
+        if baseline.status != ScanStatus.SUCCEEDED:
+            raise ValidationError("Only a finished scan can be compared against.")
+        if baseline.id == job.id:
+            raise ValidationError("A scan cannot be compared with itself.")
+    else:
+        query = select(ScanJob).where(
+            ScanJob.repo_id == job.repo_id,
+            ScanJob.status == ScanStatus.SUCCEEDED,
+            ScanJob.created_at < job.created_at,
+        )
+        query = query.where(
+            ScanJob.branch.is_(None) if job.branch is None else ScanJob.branch == job.branch
+        )
+        baseline = await db.scalar(query.order_by(ScanJob.created_at.desc()).limit(1))
+
+    now = await list_findings(db, job_id, user_id)
+    before = await list_findings(db, baseline.id, user_id) if baseline else []
+    seen_now = {f.fingerprint for f in now}
+    seen_before = {f.fingerprint for f in before}
+    return ScanComparison(
+        job=job,
+        baseline=baseline,
+        new=[f for f in now if f.fingerprint not in seen_before],
+        fixed=[f for f in before if f.fingerprint not in seen_now],
+        unchanged=len([f for f in now if f.fingerprint in seen_before]),
+    )
 
 
 async def cancel_scan(db: AsyncSession, job_id: str, user_id: str) -> ScanJob:

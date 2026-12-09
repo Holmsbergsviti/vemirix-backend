@@ -8,15 +8,42 @@ Purpose:
 from __future__ import annotations
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUser, DBDep
 from app.services import suppression_service
-from app.services.repo_service import attach_repo, detach_repo, get_repo, list_repos
+from app.services.repo_service import (
+    MAX_GROUP_LEN,
+    MAX_LAYOUT_BATCH,
+    RepoStatus,
+    attach_repo,
+    detach_repo,
+    get_repo,
+    list_repos,
+    reorder_repos,
+    repo_statuses,
+    update_layout,
+)
 from app.services.scan_service import list_branches, list_scan_jobs
 from app.services.web.ownership import set_deployed_url
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/repos", tags=["repos"])
+
+
+class LatestScanOut(BaseModel):
+    """The newest finished scan of a repository, as its list row shows it."""
+
+    id: str
+    risk_score: int | None
+    score_version: int | None
+    findings_count: int
+    critical_count: int
+    high_count: int
+    medium_count: int
+    low_count: int
+    branch: str | None
+    created_at: str
+    finished_at: str | None
 
 
 class RepoOut(BaseModel):
@@ -32,6 +59,33 @@ class RepoOut(BaseModel):
     # The site this repository runs on, if one is configured. Only settable
     # once the hostname is verified for the workspace.
     deployed_url: str | None = None
+    # The workspace's layout of its repository list (shared by all members).
+    pinned: bool = False
+    position: int | None = None
+    group: str | None = None
+    # Filled on the list endpoint only (null elsewhere), so a list page needs
+    # one request rather than one per repository.
+    latest_scan: LatestScanOut | None = None
+    scanning: bool = False
+    # Risk of the last few finished scans, oldest first (same score version).
+    trend: list[int] = []
+
+
+class UpdateRepoRequest(BaseModel):
+    """Leave a field out to keep it; `"group": null` ungroups."""
+
+    pinned: bool | None = None
+    group: str | None = Field(default=None, max_length=MAX_GROUP_LEN)
+
+
+class BulkUpdateReposRequest(UpdateRepoRequest):
+    repo_ids: list[str] = Field(min_length=1, max_length=MAX_LAYOUT_BATCH)
+
+
+class ReorderReposRequest(BaseModel):
+    """Every repository in the order to show them; any left out go last, by name."""
+
+    repo_ids: list[str] = Field(max_length=MAX_LAYOUT_BATCH)
 
 
 class AttachRepoRequest(BaseModel):
@@ -69,7 +123,17 @@ class ScanJobOut(BaseModel):
     finished_at: str | None
 
 
-def _repo_out(r) -> RepoOut:
+def _latest_out(j) -> LatestScanOut:
+    return LatestScanOut(
+        id=j.id, risk_score=j.risk_score, score_version=j.score_version,
+        findings_count=j.findings_count, critical_count=j.critical_count,
+        high_count=j.high_count, medium_count=j.medium_count, low_count=j.low_count,
+        branch=j.branch, created_at=j.created_at.isoformat(),
+        finished_at=j.finished_at.isoformat() if j.finished_at else None,
+    )
+
+
+def _repo_out(r, status: RepoStatus | None = None) -> RepoOut:
     """
     One builder. This construction was written out three times, which is how a
     new field ends up present on one endpoint and missing from the others.
@@ -79,7 +143,27 @@ def _repo_out(r) -> RepoOut:
         full_name=r.full_name, owner=r.owner, name=r.name,
         is_private=r.is_private, default_branch=r.default_branch,
         description=r.description, deployed_url=r.deployed_url,
+        pinned=bool(r.pinned), position=r.position, group=r.group_name,
+        latest_scan=_latest_out(status.latest) if status and status.latest else None,
+        scanning=bool(status and status.scanning),
+        trend=status.trend if status else [],
     )
+
+
+async def _list_out(db, repos) -> list[RepoOut]:
+    statuses = await repo_statuses(db, [r.id for r in repos])
+    return [_repo_out(r, statuses.get(r.id)) for r in repos]
+
+
+def _layout_changes(body: UpdateRepoRequest) -> dict:
+    """Only the fields the client sent: an absent group keeps it, null clears it."""
+    sent = body.model_fields_set
+    changes: dict = {}
+    if "pinned" in sent and body.pinned is not None:
+        changes["pinned"] = body.pinned
+    if "group" in sent:
+        changes["group"] = body.group
+    return changes
 
 
 class BranchOut(BaseModel):
@@ -114,11 +198,43 @@ async def set_repo_deployment(
 
 @router.get("", response_model=list[RepoOut])
 async def list_workspace_repos(workspace_id: str, current_user: CurrentUser, db: DBDep):
+    """Active repositories in the workspace's order: pinned, dragged order, then by name."""
     repos = await list_repos(db, workspace_id, current_user.id)
-    return [
-        _repo_out(r)
-        for r in repos
-    ]
+    return await _list_out(db, repos)
+
+
+@router.patch("", response_model=list[RepoOut])
+async def bulk_update_repos(
+    workspace_id: str, body: BulkUpdateReposRequest, current_user: CurrentUser, db: DBDep
+):
+    """Pin, group or ungroup several repositories at once (also renames a group)."""
+    await update_layout(
+        db, workspace_id, body.repo_ids, current_user.id, **_layout_changes(body)
+    )
+    await db.flush()
+    repos = await list_repos(db, workspace_id, current_user.id)
+    return await _list_out(db, repos)
+
+
+@router.put("/order", response_model=list[RepoOut])
+async def reorder_workspace_repos(
+    workspace_id: str, body: ReorderReposRequest, current_user: CurrentUser, db: DBDep
+):
+    """Save a drag-and-drop order. Returns the list in its new order."""
+    repos = await reorder_repos(db, workspace_id, body.repo_ids, current_user.id)
+    return await _list_out(db, repos)
+
+
+@router.patch("/{repo_id}", response_model=RepoOut)
+async def update_workspace_repo(
+    workspace_id: str, repo_id: str, body: UpdateRepoRequest,
+    current_user: CurrentUser, db: DBDep,
+):
+    """Pin or unpin a repository, or file it under a group."""
+    [repo] = await update_layout(
+        db, workspace_id, [repo_id], current_user.id, **_layout_changes(body)
+    )
+    return _repo_out(repo)
 
 
 @router.post("", response_model=RepoOut, status_code=201)
