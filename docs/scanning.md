@@ -588,6 +588,40 @@ spells the bugs above differently; three small changes cover it:
   merge: this removed 2 findings on Parse Server (`redactBuffers`). Nothing else
   changed on the 8 JavaScript repositories.
 
+### Spring applications and other cross-file Java checks
+
+Added 09.12.2026 after the "stockroom" report (2 of 8 found).
+`app/scanners/polyglot/spring.py` reads routes (`@GetMapping` ... with the
+class's `@RequestMapping` prefix), the role rules that guard them and the
+interceptor registrations:
+
+| Rule | Reports | Stays quiet for |
+|---|---|---|
+| `VX-JAVA-AUTHZ-MISSING` (high) | a write route that no role rule covers -- hand-written interceptor table (`new Rule("POST", "/api/x", Role.CLERK)`), Spring Security `requestMatchers(HttpMethod.POST, ...).hasRole(...)`, or `@PreAuthorize`/`@Secured` -- while siblings in the same controller are covered | a role check in the handler; class-level `@PreAuthorize`; siblings that need only the lowest role; the caller's own account (`/me`, `/password`, `/avatar`, `/email`, `/settings`...) |
+| `VX-JAVA-ROLE-ESCALATION` (high) | `insert/create/save(... body.role())` or `setRole(s)(body.getRole())` with no comparison to the caller's role | `atLeast`, `compareTo`, `ordinal`, `!= Role.X`, an allowed set; a route gated at the top role |
+| `VX-JAVA-CSRF-GAP` (medium) | session-authenticated write routes outside a custom CSRF interceptor's path patterns, once per controller | JSON-only routes, routes outside the session check (login) |
+| `VX-JAVA-CSRF-OFF` (medium) | Spring Security `csrf().disable()` / `csrf(AbstractHttpConfigurer::disable)` in a config with form login | stateless, basic-auth or token-only configs |
+| `VX-JAVA-UPLOAD` (high if served inline) | a `MultipartFile` stored with the extension from `getOriginalFilename()` | an extension allow-list |
+| `VX-JAVA-TLS` | also an empty `checkServerTrusted` written over several lines | a trust manager that delegates |
+| `VX-LOG-SECRET` (medium, all polyglot languages and Python) | a log call passing a variable named password/secret/apiKey | the word in the message only, `.length()`, `passwordHash`, UPPER_CASE constants |
+
+Also: `VX-JAVA-XXE` is high when the file is a controller that reads the parsed
+text back (`getTextContent()`), since the entity's file comes back in the
+response; `VX-JAVA-SSRF` no longer fires on `URI.create(...)` alone (parsing is
+not a request; `HttpRequest.newBuilder(...)` is); `ResponseEntity...location(URI.create(x))`
+is an open redirect. Node: `VX-JS-UPLOAD` for multer storage named after
+`file.originalname` with no `fileFilter`. Python: `VX-PY-UPLOAD` for a route
+saving `request.files[...]` under its own name with no extension check.
+
+Noise check (8 Java repos: WebGoat, Shiro, eladmin, halo, jhipster sample,
+mall, petclinic, piggymetrics): 3 false SSRF gone; new are WebGoat's open
+redirect, role-escalation and CSRF-off lessons and one eladmin upload route
+without the `@PreAuthorize` its siblings carry. A first version also reported 4
+eladmin self-service routes (`/center`, `/updatePass`) and 2 piggymetrics
+API-only `csrf().disable()`; both are now quiet. 8 JS and 13 Python repos:
+unchanged (one MLflow log line naming a password *setting* was dropped by
+ignoring UPPER_CASE names).
+
 ## Python request-flow checks
 
 Bandit has no rule for SSRF, path traversal or an unverified JWT, because each

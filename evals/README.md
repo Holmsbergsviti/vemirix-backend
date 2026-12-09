@@ -24,21 +24,30 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 09.12.2026 against `evals/corpus` and `evals/history` (22 cases, 121
+Recorded 09.12.2026 against `evals/corpus` and `evals/history` (23 cases, 128
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
 | **Precision** | **100%** | |
-| **Recall** | **100%** | 121 of 121 real issues found. |
+| **Recall** | **100%** | 128 of 128 real issues found. |
 | F1 | 100% | |
 | Reports per issue | 1.00 | |
-| True positives | 121 | |
+| True positives | 128 | |
 | False negatives | 0 | |
 | False positives | 0 | |
 | Duplicates | 0 | |
 
-The case added on 09.12.2026 is `sast_node_tickets`, an Express + EJS app
+The latest case, also from 09.12.2026, is `sast_java_fleetyard`, a Spring MVC
+service shaped like the "stockroom" repository its owner checked by hand (2 of
+8 found). It guards routes with hand-written interceptors: a write route missing
+from the role table, an invite whose role the caller picks, settings forms
+outside the CSRF interceptor, an upload keeping the client's extension, an XML
+import that echoes parsed text (XXE now high), a multi-line empty
+`checkServerTrusted` and a logged password, each beside a safe twin. Rules in
+`docs/scanning.md` under *Spring applications and other cross-file Java checks*.
+
+The case before it, from the same day, is `sast_node_tickets`, an Express + EJS app
 shaped like the "eventdesk" repository a user checked Vemirix against. Before
 the fix it scored 1 of 8 found and 4 false positives: there were no detectors
 for template XSS, JWT algorithm confusion, mass assignment, prototype pollution

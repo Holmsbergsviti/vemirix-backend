@@ -1,11 +1,11 @@
 {
   "summary": {
-    "true_positives": 121,
+    "true_positives": 128,
     "false_negatives": 0,
     "false_positives": 0,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 121,
+    "reported_total": 128,
     "precision": 1.0,
     "recall": 1.0,
     "f1": 1.0,
@@ -99,6 +99,16 @@
       "reported_total": 11,
       "expected_total": 11,
       "true_positives": 11,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_java_fleetyard",
+      "reported_total": 7,
+      "expected_total": 7,
+      "true_positives": 7,
       "false_negatives": [],
       "false_positives": [],
       "duplicates": [],

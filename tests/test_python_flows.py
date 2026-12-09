@@ -406,3 +406,35 @@ def test_sql_already_reported_by_b608_is_not_repeated(tmp_path):
     )
     ids = [f.extra.get("test_id") for f in SASTScanner(tmp_path).scan()]
     assert ids.count("B608") == 1 and "VX-PY-SQL" not in ids
+
+
+# ── Stockroom report (Dec 2026): secrets in logs, uploads keeping their extension ──
+
+@pytest.mark.parametrize(("line", "found"), [
+    ('logger.warning("generated admin password: %s", password)', True),
+    ('log.info(f"connecting with api_key={api_key}")', True),
+    ('logger.info("user %s changed password", user.username)', False),
+    ('logger.info("password is %d characters", len(password))', False),
+    ('logger.warning(f"set {ADMIN_PASSWORD} to rotate it")', False),
+    ('print("password", password)', False),
+])
+def test_secret_written_to_log(line, found):
+    code = f"def boot(password, api_key):\n    {line}\n"
+    assert (("log_secret", 2) in kinds(code)) is found
+
+
+def test_flask_upload_keeps_client_extension():
+    route = (
+        "from flask import request\n"
+        "from werkzeug.utils import secure_filename\n"
+        "@app.post('/upload')\n"
+        "def upload():\n"
+        "    f = request.files['file']\n"
+        "    f.save(os.path.join(UPLOADS, secure_filename(f.filename)))\n"
+        "    return 'ok'\n"
+    )
+    assert ("upload", 6) in kinds(route)
+    guarded = route.replace(
+        "    f.save(", "    if not allowed_file(f.filename):\n        abort(400)\n    f.save("
+    )
+    assert not [k for k in kinds(guarded) if k[0] == "upload"]

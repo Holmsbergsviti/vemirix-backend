@@ -583,3 +583,237 @@ def test_own_merge_helper_reported_once_and_clone_stays_quiet(tmp_path):
                   for f in PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan()
                   if "PROTO" in f.extra["test_id"])
     assert hits == [("VX-JS-PROTO-MERGE", "src/app.js", 2)]
+
+
+# ── Stockroom report (Dec 2026): Spring interceptor tables and Java multi-line checks ──
+
+def _java(code: str) -> list[tuple[str, int, str]]:
+    scanner = PolyglotSASTScanner(Path("."), ignore=IgnoreRules())
+    return [(f.extra["test_id"], f.line_start, f.severity)
+            for f in scanner.scan_text(code, "java", "src/main/java/a/A.java")]
+
+
+def test_empty_check_server_trusted_over_several_lines():
+    code = (
+        "class A {\n"
+        "  X509TrustManager t = new X509TrustManager() {\n"
+        "    public void checkServerTrusted(X509Certificate[] c, String a) {\n"
+        "      // self-signed vendor\n"
+        "    }\n"
+        "  };\n"
+        "  X509TrustManager d = new X509TrustManager() {\n"
+        "    public void checkServerTrusted(X509Certificate[] c, String a) throws CertificateException {\n"
+        "      delegate.checkServerTrusted(c, a);\n"
+        "    }\n"
+        "  };\n"
+        "}\n"
+    )
+    hits = [h for h in _java(code) if h[0] == "VX-JAVA-TLS"]
+    assert [h[1] for h in hits] == [3]
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    ('log.warn("generated admin password: {}", password);', True),
+    ('logger.debug("client for {} with {}", url, apiPassword);', True),
+    ('log.info("password set from STOCKROOM_ADMIN_PASSWORD");', False),
+    ('log.info("password is {} characters", password.length());', False),
+    ('log.info("user {} changed password", user.username());', False),
+    ('log.info("hash {}", passwordHash);', False),
+])
+def test_secret_written_to_log(line, found):
+    assert ("VX-LOG-SECRET" in _scan(f"class A {{ void f() {{ {line} }} }}\n", "java")) is found
+
+
+def test_parsing_a_uri_is_not_a_request():
+    code = (
+        "class A {\n"
+        "  Object f(@RequestParam String url) throws Exception {\n"
+        "    URI u = URI.create(url);\n"
+        "    return u.getHost();\n"
+        "  }\n"
+        "  Object g(@RequestParam String url) throws Exception {\n"
+        "    return client.send(HttpRequest.newBuilder(URI.create(url)).build(), handler);\n"
+        "  }\n"
+        "}\n"
+    )
+    hits = [h[1] for h in _java(code) if h[0] == "VX-JAVA-SSRF"]
+    assert hits == [7]
+
+
+def test_xxe_is_high_when_the_parsed_text_is_returned(tmp_path):
+    src = tmp_path / "src" / "main" / "java" / "a"
+    src.mkdir(parents=True)
+    (src / "Import.java").write_text(
+        "@RestController\nclass Import {\n"
+        "  @PostMapping(\"/import\")\n"
+        "  List<String> run(@RequestParam MultipartFile f) throws Exception {\n"
+        "    Document d = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(f.getInputStream());\n"
+        "    return List.of(d.getDocumentElement().getTextContent());\n"
+        "  }\n}\n"
+    )
+    (src / "Quiet.java").write_text(
+        "class Quiet {\n"
+        "  int count(InputStream in) throws Exception {\n"
+        "    return DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in).getChildNodes().getLength();\n"
+        "  }\n}\n"
+    )
+    hits = {f.file_path.rsplit("/", 1)[-1]: f.severity
+            for f in PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan()
+            if f.extra["test_id"] == "VX-JAVA-XXE"}
+    assert hits == {"Import.java": "high", "Quiet.java": "medium"}
+
+
+_GATE = (
+    "class Gate implements HandlerInterceptor {\n"
+    "  static final List<R> RULES = List.of(\n"
+    "    new R(\"POST\", \"/api/stock/counts\", Role.CLERK),\n"
+    "    new R(\"POST\", \"/api/stock/transfers\", Role.CLERK),\n"
+    "    new R(\"POST\", \"/api/users\", Role.MANAGER),\n"
+    "    new R(\"POST\", \"/api/notes/**\", Role.VIEWER));\n"
+    "}\n"
+)
+_CONFIG = (
+    "class Web implements WebMvcConfigurer {\n"
+    "  public void addInterceptors(InterceptorRegistry registry) {\n"
+    "    registry.addInterceptor(authInterceptor).addPathPatterns(\"/api/**\", \"/account/**\")\n"
+    "        .excludePathPatterns(\"/api/login\");\n"
+    "    registry.addInterceptor(csrfInterceptor).addPathPatterns(\"/api/**\").excludePathPatterns(\"/api/login\");\n"
+    "    registry.addInterceptor(gate).addPathPatterns(\"/api/**\");\n"
+    "  }\n}\n"
+)
+
+
+def _spring(tmp_path, controllers: dict[str, str]) -> list[tuple[str, str, int]]:
+    src = tmp_path / "src" / "main" / "java" / "a"
+    src.mkdir(parents=True)
+    (src / "Role.java").write_text("enum Role { VIEWER, CLERK, MANAGER, ADMIN }\n")
+    (src / "Gate.java").write_text(_GATE)
+    (src / "Web.java").write_text(_CONFIG)
+    for name, body in controllers.items():
+        (src / f"{name}.java").write_text(body)
+    return sorted((f.extra["test_id"], f.file_path.rsplit("/", 1)[-1], f.line_start)
+                  for f in PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan())
+
+
+def test_write_route_missing_from_role_table(tmp_path):
+    hits = _spring(tmp_path, {
+        "Stock": (
+            "@RestController\n@RequestMapping(\"/api/stock\")\nclass Stock {\n"
+            "  @PostMapping(\"/counts\")\n  void counts() {\n  }\n"
+            "  @PostMapping(\"/transfers\")\n  void transfers() {\n  }\n"
+            "  @PostMapping(\"/adjustments\")\n  void adjust() {\n  }\n"
+            "  @PostMapping(\"/recount\")\n  void recount(CurrentUser me) {\n"
+            "    if (!me.role().atLeast(Role.MANAGER)) throw new Forbidden();\n  }\n"
+            "}\n"
+        ),
+        "Notes": (
+            "@RestController\n@RequestMapping(\"/api/notes\")\nclass Notes {\n"
+            "  @PostMapping\n  void add() {\n  }\n"
+            "  @DeleteMapping(\"/{id}\")\n  void remove() {\n  }\n"
+            "}\n"
+        ),
+    })
+    assert [h for h in hits if h[0] == "VX-JAVA-AUTHZ-MISSING"] == [("VX-JAVA-AUTHZ-MISSING", "Stock.java", 10)]
+
+
+def test_invite_role_chosen_by_caller(tmp_path):
+    hits = _spring(tmp_path, {
+        "Users": (
+            "@RestController\n@RequestMapping(\"/api/users\")\nclass Users {\n"
+            "  @PostMapping\n"
+            "  Map<String, Object> invite(CurrentUser me, @Valid @RequestBody Invite body) {\n"
+            "    long id = users.insert(body.username(), body.role());\n"
+            "    return Map.of(\"id\", id);\n  }\n"
+            "  @PostMapping(\"/checked\")\n"
+            "  Map<String, Object> checked(CurrentUser me, @RequestBody Invite body) {\n"
+            "    if (!body.role().atLeast(me.role())) throw new Forbidden();\n"
+            "    long id = users.insert(body.username(), body.role());\n"
+            "    return Map.of(\"id\", id);\n  }\n"
+            "}\n"
+        ),
+    })
+    assert [h for h in hits if h[0] == "VX-JAVA-ROLE-ESCALATION"] == [("VX-JAVA-ROLE-ESCALATION", "Users.java", 6)]
+
+
+def test_form_routes_outside_csrf_interceptor(tmp_path):
+    hits = _spring(tmp_path, {
+        "Account": (
+            "@Controller\n@RequestMapping(\"/account\")\nclass Account {\n"
+            "  @PostMapping(path = \"/email\", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)\n"
+            "  String email() {\n    return \"redirect:/account\";\n  }\n"
+            "  @PostMapping(\"/password\")\n  String password() {\n    return \"redirect:/account\";\n  }\n"
+            "}\n"
+        ),
+        "Login": (
+            "@RestController\n@RequestMapping(\"/api\")\nclass Login {\n"
+            "  @PostMapping(\"/login\")\n  void login() {\n  }\n"
+            "}\n"
+        ),
+    })
+    assert [h for h in hits if h[0] == "VX-JAVA-CSRF-GAP"] == [("VX-JAVA-CSRF-GAP", "Account.java", 4)]
+
+
+@pytest.mark.parametrize(("check", "found"), [
+    ("", True),
+    ("    if (!Set.of(\"pdf\", \"png\").contains(ext)) throw new BadRequest();\n", False),
+])
+def test_upload_keeping_client_extension(tmp_path, check, found):
+    src = tmp_path / "src" / "main" / "java" / "a"
+    src.mkdir(parents=True)
+    (src / "Files.java").write_text(
+        "@RestController\nclass Up {\n"
+        "  @PostMapping(\"/upload\")\n"
+        "  String up(@RequestParam MultipartFile file) throws Exception {\n"
+        "    String ext = StringUtils.getFilenameExtension(file.getOriginalFilename());\n"
+        + check +
+        "    file.transferTo(root.resolve(UUID.randomUUID() + \".\" + ext));\n"
+        "    return \"ok\";\n  }\n}\n"
+    )
+    hits = [f for f in PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan() if f.extra["test_id"] == "VX-JAVA-UPLOAD"]
+    assert bool(hits) is found
+
+
+@pytest.mark.parametrize(("extra", "found"), [
+    ("    .formLogin(Customizer.withDefaults())\n", True),
+    ("    .httpBasic(Customizer.withDefaults())\n", False),
+    ("    .formLogin(Customizer.withDefaults())\n    .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))\n", False),
+])
+def test_csrf_switched_off_with_browser_sessions(extra, found):
+    code = (
+        "class Sec {\n  SecurityFilterChain chain(HttpSecurity http) throws Exception {\n"
+        "    return http.csrf(AbstractHttpConfigurer::disable)\n" + extra + "    .build();\n  }\n}\n"
+    )
+    assert ("VX-JAVA-CSRF-OFF" in _scan(code, "java")) is found
+
+
+def test_route_without_preauthorize_among_annotated_siblings(tmp_path):
+    src = tmp_path / "src" / "main" / "java" / "a"
+    src.mkdir(parents=True)
+    (src / "Users.java").write_text(
+        "@RestController\n@RequestMapping(\"/api/users\")\nclass Users {\n"
+        "  @PostMapping\n  @PreAuthorize(\"hasRole('ADMIN')\")\n  void create(@RequestBody User u) {\n  }\n"
+        "  @DeleteMapping\n  @PreAuthorize(\"hasRole('ADMIN')\")\n  void delete(@RequestBody Set<Long> ids) {\n  }\n"
+        "  @PutMapping(\"/{id}/disable\")\n  void disable(@PathVariable Long id) {\n  }\n"
+        "  @PostMapping(\"/updatePass\")\n  void updatePass(@RequestBody PassVo vo) {\n  }\n"
+        "  @PutMapping(\"/{id}/roles\")\n  void roles(@PathVariable Long id, @RequestBody User u) {\n"
+        "    user.setRoles(u.getRoles());\n  }\n"
+        "}\n"
+    )
+    hits = sorted((f.extra["test_id"], f.line_start) for f in PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan())
+    assert ("VX-JAVA-AUTHZ-MISSING", 12) in hits
+    assert ("VX-JAVA-AUTHZ-MISSING", 15) not in hits   # the caller's own password
+    assert ("VX-JAVA-ROLE-ESCALATION", 20) in hits
+
+
+@pytest.mark.parametrize(("extra", "found"), [
+    ("", True),
+    ("const upload2 = multer({ storage, fileFilter: imagesOnly });\n", False),
+])
+def test_multer_keeps_client_extension(extra, found):
+    code = (
+        "const storage = multer.diskStorage({\n"
+        "  destination: 'public/uploads',\n"
+        "  filename: (req, file, cb) => cb(null, Date.now() + path.extname(file.originalname)),\n"
+        "});\n" + extra
+    )
+    assert ("VX-JS-UPLOAD" in _scan(code, "javascript", "src/upload.js")) is found

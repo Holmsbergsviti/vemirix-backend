@@ -1,0 +1,118 @@
+{
+  "case": "sast_java_fleetyard",
+  "description": "A Spring MVC fleet-maintenance service shaped like the 'stockroom' repository its owner checked by hand (09.12.2026). The report found 2 of 8 planted issues (deserialization, XXE rated only medium) and a borderline SSRF on the line that parses an admin-set webhook URL. Hand-written interceptors (session, CSRF, role table) instead of Spring Security: a write route missing from the role table, a staff invite whose role the caller picks, settings forms outside the CSRF interceptor, an upload keeping the client's extension and served inline, an XML import that echoes parsed text, a trust manager whose empty checkServerTrusted spans lines, and a password logged. Each has a safe neighbour. Written with the fix, so a regression guard.",
+  "expected": [
+    {
+      "id": "authz-missing-odometer",
+      "file": "src/main/java/com/fleetyard/web/VehicleController.java",
+      "line": 41,
+      "category": "sast",
+      "severity": "high",
+      "note": "POST /api/vehicles/{id}/odometer-reset has no rule in RoleGate while /service and /retire do; the handler checks nothing, so a DRIVER can reset odometers."
+    },
+    {
+      "id": "role-escalation-invite",
+      "file": "src/main/java/com/fleetyard/web/StaffController.java",
+      "line": 36,
+      "category": "sast",
+      "severity": "high",
+      "note": "A SUPERVISOR can create an OWNER: body.role() is stored unchecked."
+    },
+    {
+      "id": "csrf-settings",
+      "file": "src/main/java/com/fleetyard/web/SettingsController.java",
+      "line": 22,
+      "category": "sast",
+      "severity": "medium",
+      "note": "/settings/** is session-authenticated but the CSRF guard covers only /api/**: a cross-site form changes the recovery email."
+    },
+    {
+      "id": "upload-extension",
+      "file": "src/main/java/com/fleetyard/web/PhotoController.java",
+      "line": 31,
+      "category": "sast",
+      "severity": "high",
+      "note": "Photo keeps the uploaded extension (.html, .svg) and /photos/ serves it inline with the probed type: stored XSS."
+    },
+    {
+      "id": "xxe-echoed",
+      "file": "src/main/java/com/fleetyard/parts/PartsImportController.java",
+      "line": 24,
+      "category": "sast",
+      "severity": "high",
+      "note": "Default parser, and the parsed text is returned in the response: a direct local file read."
+    },
+    {
+      "id": "tls-trust-all",
+      "file": "src/main/java/com/fleetyard/util/TelematicsClient.java",
+      "line": 45,
+      "category": "configuration",
+      "severity": "high",
+      "note": "checkServerTrusted body is only a comment."
+    },
+    {
+      "id": "password-logged",
+      "file": "src/main/java/com/fleetyard/util/TelematicsClient.java",
+      "line": 29,
+      "category": "sast",
+      "severity": "medium",
+      "note": "The telematics password is written to the debug log."
+    }
+  ],
+  "traps": [
+    {
+      "id": "invite-allow-list",
+      "file": "src/main/java/com/fleetyard/web/StaffController.java",
+      "line": 46,
+      "note": "Role checked against INVITABLE first."
+    },
+    {
+      "id": "role-change-owner-only",
+      "file": "src/main/java/com/fleetyard/web/StaffController.java",
+      "line": 50,
+      "note": "No table rule, but the handler requires OWNER."
+    },
+    {
+      "id": "manuals-lowest-role-sibling",
+      "file": "src/main/java/com/fleetyard/web/PhotoController.java",
+      "line": 37,
+      "note": "Not in the table, but its only listed sibling needs the lowest role anyway."
+    },
+    {
+      "id": "manual-extension-allow-list",
+      "file": "src/main/java/com/fleetyard/web/PhotoController.java",
+      "line": 40,
+      "note": "Extension checked against IMAGE_TYPES / pdf."
+    },
+    {
+      "id": "sign-out-not-session-gated",
+      "file": "src/main/java/com/fleetyard/web/SessionController.java",
+      "line": 14,
+      "note": "/api/session is excluded from the session check: not a CSRF or authz gap."
+    },
+    {
+      "id": "hardened-parser",
+      "file": "src/main/java/com/fleetyard/parts/ServiceLogReader.java",
+      "line": 16,
+      "note": "disallow-doctype-decl set."
+    },
+    {
+      "id": "delegating-trust-manager",
+      "file": "src/main/java/com/fleetyard/util/TelematicsClient.java",
+      "line": 70,
+      "note": "Delegates to the platform trust manager."
+    },
+    {
+      "id": "password-length-logged",
+      "file": "src/main/java/com/fleetyard/util/TelematicsClient.java",
+      "line": 30,
+      "note": "Only the length, and the env var name inside the message."
+    },
+    {
+      "id": "configured-endpoint-request",
+      "file": "src/main/java/com/fleetyard/util/TelematicsClient.java",
+      "line": 34,
+      "note": "URL from configuration, not from a request: not SSRF."
+    }
+  ]
+}
