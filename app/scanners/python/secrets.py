@@ -178,7 +178,8 @@ _DOCUMENTED_EXAMPLES = {
 # Substrings that a real credential does not contain, because they are the
 # words humans write when they mean "put your own value here".
 _PLACEHOLDER_TOKENS = (
-    "example", "replace", "changeme", "change_me", "your_", "your-", "yourkey",
+    "example", "replace", "changeme", "change_me", "change-me", "your_", "your-", "yourkey",
+    "not-used", "not_used", "notused", "do-not-use", "not-for-prod",
     "yourtoken", "placeholder", "dummy", "fake", "sample", "insert", "todo",
     "xxxx", "notreal", "not_real", "redacted", "<", ">", "...",
 )
@@ -422,6 +423,93 @@ def value_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", errors="ignore")).hexdigest()[:24]
 
 
+def live_digests(findings: list[RawFinding]) -> set[str]:
+    """Digests of every credential value the findings stand for, folded ones included."""
+    out: set[str] = set()
+    for f in findings:
+        if "value_digest" in f.extra:
+            out.add(f.extra["value_digest"])
+        out.update(f.extra.get("value_digests", ()))
+    return out
+
+
+def _non_production_path(rel: str) -> bool:
+    segments = {seg.lower() for seg in Path(rel).parts[:-1]}
+    name = Path(rel).name
+    return bool(
+        segments & _NON_PRODUCTION_SEGMENTS
+        or _TEST_FILENAME.search(name)
+        or _TEMPLATE_FILENAME.search(name.lower())
+    )
+
+
+_FOLD_EVIDENCE_LINES = 6
+
+
+def _fold_non_production(findings: list[RawFinding], rel: str) -> list[RawFinding]:
+    """
+    One finding per test, fixture, docs or template file, not one per value.
+
+    A scanner's or an auth library's own test suite holds credential-shaped
+    fixtures on purpose, often dozens. Each is already lowered to low because
+    of where it lives; listing them one by one buried the real findings in the
+    report without telling the reader anything the file name does not. They
+    are still reported -- a real key pasted into a test is still a leak -- as
+    one finding that names every line.
+    """
+    if len(findings) < 2 or not _non_production_path(rel):
+        return findings
+    if any(f.severity != "low" for f in findings):
+        return findings
+    # One value can match a named pattern and the entropy check; the most
+    # specific match speaks for its line.
+    per_line: dict[int, RawFinding] = {}
+    for f in findings:
+        held = per_line.get(f.line_start or 0)
+        if held is None or f.specificity > held.specificity:
+            per_line[f.line_start or 0] = f
+    if len(per_line) < 2:
+        return findings
+    digests = sorted({d for d in live_digests(findings)})
+    findings = [per_line[n] for n in sorted(per_line)]
+    kinds = sorted({f.title.removesuffix(" detected") for f in findings})
+    lines = [f.line_start for f in findings if f.line_start]
+    evidence = "\n".join(
+        f"{f.line_start}: {f.evidence}" for f in findings[:_FOLD_EVIDENCE_LINES]
+    )
+    if len(findings) > _FOLD_EVIDENCE_LINES:
+        evidence += f"\n... and {len(findings) - _FOLD_EVIDENCE_LINES} more"
+    first = findings[0]
+    return [RawFinding(
+        scanner=first.scanner,
+        severity="low",
+        category="secrets",
+        title="Credential-shaped values in a test or example file",
+        description=(
+            f"{len(findings)} values in {rel} have the shape of credentials "
+            f"({', '.join(kinds)}), on lines {', '.join(str(n) for n in lines)}. "
+            "The file is in a non-production location (test, fixture, docs or "
+            "template code), so they are most likely fixtures; they are grouped "
+            "into one finding and kept at low. "
+            "Check that none of them is a real key someone pasted in."
+        ),
+        file_path=rel,
+        line_start=first.line_start,
+        line_end=findings[-1].line_start,
+        evidence=evidence,
+        remediation=(
+            "If every value is made up, nothing to do; dismiss this finding or list "
+            "the file in .vemirixignore. If any is real, rotate it and load it from "
+            "the environment in the test instead."
+        ),
+        specificity=max(f.specificity for f in findings),
+        extra={
+            "confidence": "low",
+            "value_digests": digests,
+        },
+    )]
+
+
 def should_scan_path(path: Path) -> bool:
     """True for file types where credentials are looked for."""
     name = path.name
@@ -451,8 +539,10 @@ class SecretsScanner(ScannerBase):
                 continue
 
             use_entropy = not _is_generated(path)
+            in_file: list[RawFinding] = []
             for lineno, line in enumerate(lines, start=1):
-                findings.extend(self.scan_line(line, lineno, rel, use_entropy=use_entropy))
+                in_file.extend(self.scan_line(line, lineno, rel, use_entropy=use_entropy))
+            findings.extend(_fold_non_production(in_file, rel))
 
         return findings
 

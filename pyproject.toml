@@ -37,8 +37,11 @@ dependencies = [
     "pydantic-settings>=2.3.0",
 
     # Auth
-    "python-jose[cryptography]>=3.3.0",
-    # Used directly by app/core/crypto.py for Fernet, not only via python-jose.
+    # PyJWT, not python-jose: python-jose's algorithm-confusion advisory
+    # (GHSA-3qf3-8w2g-rqmx) has no fixed release and it drags in ecdsa, whose
+    # Minerva timing advisory has none either. Only HS256 is used here.
+    "pyjwt>=2.10.1",
+    # Used directly by app/core/crypto.py for Fernet.
     "cryptography>=42.0.0",
     "passlib[bcrypt]>=1.7.4",
     "bcrypt>=3.2.0,<4.0.0",

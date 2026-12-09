@@ -119,6 +119,15 @@ The policy:
   is the single exception to the two-signal rule, because it is not a heuristic.
   `AKIAIOSFODNN7EXAMPLE` appears in thousands of repositories and grants
   nothing.
+- **Several low values in one non-production file → one finding.** A test
+  suite for an auth library or a scanner holds credential-shaped fixtures on
+  purpose. When a test, fixture, docs or template file has two or more of them
+  (all already low), they are reported as one "Credential-shaped values in a
+  test or example file" finding that lists every line. It still counts: a real
+  key pasted into a test is still a leak.
+
+Placeholder text includes `change-me` and `not-used` as well as `changeme`,
+`your_key_here` and the like.
 
 ## The keyword rule judges the value, not the name
 
@@ -732,6 +741,8 @@ is harmless. If the file cannot be read or parsed, the finding is kept.
 | Check | Kept when | Dropped when |
 |---|---|---|
 | `B311` `random` module | The statement, or the function or class around it, names a secret (token, password, nonce, salt, session, reset, csrf, otp…); it draws from a `string.ascii_*`/`digits` alphabet; it asks for raw bits (`getrandbits`, `randbytes`); or it creates a `random.Random()` whose use cannot be seen. | None of those: retry jitter, load balancing, a placeholder colour. |
+| `B506` `yaml.load` | Any loader that is not a safe one, or a loader the code picks at runtime. | The loader is `SafeLoader`/`CSafeLoader`/`BaseLoader`, including `getattr(yaml, "CSafeLoader", yaml.SafeLoader)`. |
+| `B310` `urlopen` | No scheme check in the module. | The module compares a URL's `scheme` with `http`/`https`, or tests its `http(s)://` prefix, so `file:` and custom schemes are refused. |
 | `B313`–`B320` XML parsing | The document is anything a caller could supply. | Every document parsed on the line is a string or path fixed in the code: a literal, `__file__`, a module constant assigned once, or `os.path`/`pathlib` joins of those. No attacker supplies the XML, so XXE does not apply. |
 
 Measured on 14.10.2026 against 23 libraries this project installs (Redis,

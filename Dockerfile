@@ -12,7 +12,7 @@
 # Runs on every scan; see app/scanners/architecture. To move to a newer
 # ArchLens, change ARCHLENS_REF here (CI reads the same line).
 FROM node:22-bookworm-slim AS archlens
-ARG ARCHLENS_REF=cf25a8a8c1b932d9686acded424c92ebed291aa0a71d6cc505e751d287f32af5
+ARG ARCHLENS_REF=fc57c3e71fba0ffcccbf906f16058b2355c67247cd39a2d2128f778adaa9734b
 ADD https://codeload.github.com/Holmsbergsviti/ArchLens/tar.gz/${ARCHLENS_REF} /tmp/archlens.tar.gz
 RUN mkdir -p /opt/archlens && \
     tar -xzf /tmp/archlens.tar.gz -C /opt/archlens --strip-components=1 && \

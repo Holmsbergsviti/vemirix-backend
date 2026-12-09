@@ -18,12 +18,16 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_ENV: development
-      APP_SECRET_KEY: ci-secret-key-not-used-in-production-0123456789
       DATABASE_URL: "sqlite+aiosqlite:///:memory:"
       AI_DEFAULT_PROVIDER: anthropic
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+
+      # A fresh random signing key per run, so no key sits in the repository.
+      - name: Generate APP_SECRET_KEY
+        run: echo "APP_SECRET_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"

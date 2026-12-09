@@ -37,7 +37,7 @@ from app.scanners.history import GitHistorySecretsScanner
 from app.scanners.normalize import CanonicalFinding, normalize
 from app.scanners.python.deps import DepsScanner
 from app.scanners.python.sast import SASTScanner
-from app.scanners.python.secrets import SecretsScanner
+from app.scanners.python.secrets import SecretsScanner, live_digests
 from app.services.ai_usage_service import record_usage
 from app.services.report_service import build_report_context, get_scan_with_findings, render_pdf
 from app.services.storage_service import is_s3_backend, upload_pdf
@@ -432,9 +432,7 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             # are reported once, where they are now, not again from history.
             if mode.history:
                 try:
-                    live = {
-                        f.extra["value_digest"] for f in raw_findings if "value_digest" in f.extra
-                    }
+                    live = live_digests(raw_findings)
                     history = GitHistorySecretsScanner(
                         clone_dir, ignore=ignore,
                         max_commits=budget.max_history_commits,

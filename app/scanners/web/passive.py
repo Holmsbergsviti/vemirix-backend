@@ -403,6 +403,7 @@ async def run_passive_scan(hostname: str, fetch) -> PassiveScanResult:
         )
         return PassiveScanResult(findings, requests, notes)
 
+    unreachable: list[str] = []
     for path, title, signature, severity, meaning in PROBES:
         if requests >= MAX_REQUESTS:
             notes.append(f"Stopped after {MAX_REQUESTS} requests; some paths were not checked.")
@@ -411,10 +412,16 @@ async def run_passive_scan(hostname: str, fetch) -> PassiveScanResult:
             response = await fetch(base + path)
             requests += 1
         except Exception:
+            # One path failing (timeout, reset, refused redirect) must not stop
+            # the others; say which ones went unchecked rather than drop them.
+            unreachable.append(path)
             continue
         finding = check_probe(path, title, signature, severity, meaning, response)
         if finding:
             findings.append(finding)
+    if unreachable:
+        shown = ", ".join(unreachable[:5]) + (" and more" if len(unreachable) > 5 else "")
+        notes.append(f"{len(unreachable)} path(s) could not be fetched and were not checked: {shown}.")
 
     # One finding per exposure, not one per path that proves it: /.git/config
     # and /.git/HEAD are the same problem said twice.

@@ -8,7 +8,7 @@ Purpose:
 from __future__ import annotations
 
 from fastapi import APIRouter, Response
-from jose import JWTError
+from jwt import PyJWTError as JWTError
 from pydantic import BaseModel, EmailStr, Field
 
 from app.api.deps import CurrentSession, CurrentUser, DBDep

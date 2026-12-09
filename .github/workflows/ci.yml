@@ -13,7 +13,6 @@ jobs:
 
     env:
       APP_ENV: development
-      APP_SECRET_KEY: ci-secret-key-not-used-in-production-0123456789
       # Tests use an in-memory SQLite DB (see tests/conftest.py); the migration
       # test spins up its own throwaway SQLite file.
       DATABASE_URL: "sqlite+aiosqlite:///:memory:"
@@ -21,6 +20,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # A fresh random signing key per run, so no key sits in the repository.
+      - name: Generate APP_SECRET_KEY
+        run: echo "APP_SECRET_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
 
       - name: Set up Python
         uses: actions/setup-python@v5

@@ -29,7 +29,10 @@ try:
 except ImportError:  # Python < 3.11
     import tomli as tomllib  # type: ignore
 
+from app.core.logging import get_logger
 from app.scanners.npm_tree import LOCAL_SPEC, parse_pnpm_tree
+
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -456,8 +459,10 @@ def gradle_scopes(path: Path) -> tuple[set[str], set[str]]:
         if name in ("build.gradle", "build.gradle.kts"):
             _, _, runtime, dev = parse_build_gradle_scoped(_read(path))
             return runtime, dev
-    except Exception:
-        pass
+    except Exception as exc:
+        # An unreadable or unparseable build file just has no known scopes;
+        # log it so a parser gap shows up instead of vanishing.
+        logger.debug("gradle_scope_unparsed", path=str(path), error=str(exc))
     return set(), set()
 
 

@@ -340,3 +340,66 @@ def test_import_only_checks_are_skipped_but_their_call_checks_are_not():
     # The uses stay on: pickle.loads, ElementTree.parse, and the modules with
     # no call counterpart.
     assert not {"B301", "B314", "B411", "B413"} & _SKIP_TESTS.keys()
+
+
+# ── Report-driven fixes (self-scan, Dec 2026) ─────────────────────────────────
+
+@pytest.mark.parametrize(("source", "dropped"), [
+    ('import yaml\ndata = yaml.load(t, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))\n', True),
+    ("import yaml\ndata = yaml.load(t, Loader=yaml.CSafeLoader)\n", True),
+    ("import yaml\ndata = yaml.load(t, yaml.SafeLoader)\n", True),
+    ("import yaml\ndata = yaml.load(t, Loader=yaml.Loader)\n", False),
+    ('import yaml\ndata = yaml.load(t, Loader=getattr(yaml, "CLoader", yaml.Loader))\n', False),
+    ("import yaml\ndata = yaml.load(t, Loader=pick_loader())\n", False),
+    ("import yaml\ndata = yaml.load(t)\n", False),
+])
+def test_yaml_load_with_a_safe_loader_is_dropped(tmp_path: Path, source, dropped):
+    assert (_drop(tmp_path, "B506", source, "yaml.load") is not None) is dropped
+
+
+@pytest.mark.parametrize(("source", "dropped"), [
+    ("import urllib.parse, urllib.request\n"
+     "def get(url):\n    if urllib.parse.urlsplit(url).scheme not in ('http', 'https'):\n        raise ValueError\n"
+     "    return urllib.request.urlopen(url)\n", True),
+    ("import urllib.request\ndef get(url):\n    assert url.startswith(('https://', 'http://'))\n"
+     "    return urllib.request.urlopen(url)\n", True),
+    ("import urllib.request\ndef get(url):\n    return urllib.request.urlopen(url)\n", False),
+    ("import urllib.parse, urllib.request\ndef get(url):\n    if urllib.parse.urlsplit(url).scheme == 'file':\n"
+     "        pass\n    return urllib.request.urlopen(url)\n", False),
+])
+def test_urlopen_behind_a_scheme_check_is_dropped(tmp_path: Path, source, dropped):
+    assert (_drop(tmp_path, "B310", source, "urlopen(") is not None) is dropped
+
+
+def test_change_me_and_not_used_values_are_placeholders(tmp_path: Path):
+    (tmp_path / ".env.example").write_text("APP_SECRET_KEY=change-me-to-a-long-random-string-at-least-32-chars\n")
+    assert normalize(SecretsScanner(tmp_path).scan()) == []
+    assert "the value contains placeholder text" in _non_live_signals(
+        "ci-secret-key-not-used-in-production-0123456789", "APP_SECRET_KEY", ".github/workflows/ci.yml"
+    )
+
+
+def test_fixtures_in_a_test_file_fold_into_one_finding(tmp_path: Path):
+    from app.scanners.python.secrets import live_digests, value_digest
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_client.py").write_text(
+        f'STRIPE = "{LIVE_STRIPE}"\nPAT = "{LIVE_PAT}"\nAWS = "AKIA3QF7TVN2WXPLKM4D"\n'
+    )
+    raw = SecretsScanner(tmp_path).scan()
+    assert len(raw) == 1
+    f = raw[0]
+    assert f.severity == "low" and f.file_path == "tests/test_client.py"
+    assert (f.line_start, f.line_end) == (1, 3)
+    assert "3 values" in f.description and "lines 1, 2, 3" in f.description
+    assert LIVE_STRIPE not in (f.evidence or "") and LIVE_PAT not in (f.evidence or "")
+    # The history scanner still knows every value is in the tree.
+    assert {value_digest(LIVE_STRIPE), value_digest(LIVE_PAT)} <= live_digests(raw)
+
+
+def test_production_files_are_never_folded(tmp_path: Path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "config.py").write_text(f'STRIPE = "{LIVE_STRIPE}"\nPAT = "{LIVE_PAT}"\n')
+    findings = normalize(SecretsScanner(tmp_path).scan())
+    assert len(findings) == 2
+    assert all(f.severity != "low" for f in findings)

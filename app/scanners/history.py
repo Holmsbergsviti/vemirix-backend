@@ -31,7 +31,7 @@ from pathlib import Path
 
 from app.core.logging import get_logger
 from app.scanners.base import SPECIFICITY_ENTROPY, IgnoreRules, RawFinding, ScannerBase
-from app.scanners.python.secrets import SecretsScanner, should_scan_path
+from app.scanners.python.secrets import SecretsScanner, live_digests, should_scan_path
 
 logger = get_logger(__name__)
 
@@ -90,11 +90,7 @@ class GitHistorySecretsScanner(ScannerBase):
 
         live = self._live_digests
         if live is None:
-            live = {
-                f.extra["value_digest"]
-                for f in self._lines.scan()
-                if "value_digest" in f.extra
-            }
+            live = live_digests(self._lines.scan())
 
         hits: dict[str, _Hit] = {}
         try:

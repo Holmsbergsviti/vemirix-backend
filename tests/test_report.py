@@ -307,7 +307,10 @@ def test_the_report_groups_findings_like_the_archlens_report():
     # Numbered worst first, grouped by severity, open findings only.
     assert [n for n, _ in ctx["numbered"]] == [1, 2, 3]
     assert [sev for sev, _ in ctx["severity_groups"]] == ["critical", "high", "low"]
-    assert ctx["by_type"] == [{"label": "Code weaknesses", "worst": "critical", "count": 3}]
+    assert ctx["by_type"] == [{
+        "label": "Code weaknesses", "worst": "critical", "count": 3,
+        "counts": [("critical", 1), ("high", 1), ("low", 1)],
+    }]
     assert ctx["by_file"]["rows"] == [{"path": "app/a.py", "counts": [("critical", 1), ("low", 1)]}]
     assert ctx["by_file"]["elsewhere"] == 1
     assert ctx["component_names"]["shop:views"] == "OrderViews"
@@ -317,3 +320,23 @@ def test_the_report_groups_findings_like_the_archlens_report():
     assert 'id="F-1"' in html and 'href="#F-1"' in html
     # The finding card names the component it sits in.
     assert "OrderViews" in html.split('id="F-1"')[1]
+
+
+def test_by_type_splits_a_mixed_type_by_severity():
+    from app.services.report_service import _by_type
+
+    job = _job()
+    job.findings = [
+        Finding(id=f"s{i}", scan_job_id="job-1", category="secrets", severity=sev, confidence=0.9,
+                title=f"s{i}", description="d", fingerprint=f"fp-s{i}", suppressed=False)
+        for i, sev in enumerate(["high", "high", "low", "low", "low"])
+    ]
+    (row,) = _by_type(job.findings)
+    assert row["worst"] == "high" and row["count"] == 5
+    assert row["counts"] == [("high", 2), ("low", 3)]
+
+
+def test_summary_does_not_force_a_page_after_the_index():
+    html = _render_html(build_report_context(_job()))
+    assert '<section class="flow-section">' in html
+    assert html.index("All findings") < html.index("flow-section")
