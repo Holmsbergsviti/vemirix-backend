@@ -67,6 +67,8 @@ class RepoOut(BaseModel):
     # one request rather than one per repository.
     latest_scan: LatestScanOut | None = None
     scanning: bool = False
+    # Risk of the last few finished scans, oldest first (same score version).
+    trend: list[int] = []
 
 
 class UpdateRepoRequest(BaseModel):
@@ -144,6 +146,7 @@ def _repo_out(r, status: RepoStatus | None = None) -> RepoOut:
         pinned=bool(r.pinned), position=r.position, group=r.group_name,
         latest_scan=_latest_out(status.latest) if status and status.latest else None,
         scanning=bool(status and status.scanning),
+        trend=status.trend if status else [],
     )
 
 

@@ -278,13 +278,16 @@ pinned first, then the saved drag-and-drop order, then the rest by name.
     "medium_count": 4, "low_count": 1, "branch": "main",
     "created_at": "...", "finished_at": "..."
   },
-  "scanning": false
+  "scanning": false,
+  "trend": [61, 55, 42]
 }
 ```
 
 > Things clients get wrong here:
 > - the response field is **`is_private`**, while the attach request below sends
 >   **`private`**;
+> - `trend` is the risk of the last (up to 8) finished scans, oldest first, only
+>   those scored by the same formula as `latest_scan`;
 > - `latest_scan` is the newest **succeeded** scan (null if none) and is only
 >   filled on this list endpoint; single-repo responses carry `null`. Full
 >   history comes from the scan-history endpoint below.

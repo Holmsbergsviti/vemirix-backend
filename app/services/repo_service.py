@@ -72,6 +72,9 @@ class RepoStatus:
 
     latest: ScanJob | None
     scanning: bool
+    # Risk of the last few finished scans, oldest first, all scored by the
+    # same formula as `latest` (scores from different formulas are not comparable).
+    trend: list[int]
 
 
 async def repo_statuses(db: AsyncSession, repo_ids: list[str]) -> dict[str, RepoStatus]:
@@ -103,11 +106,38 @@ async def repo_statuses(db: AsyncSession, repo_ids: list[str]) -> dict[str, Repo
         ).distinct()
     )).scalars().all())
     by_repo = {j.repo_id: j for j in latest}
+
+    history: dict[str, list[tuple[int, int | None]]] = {}
+    rows = (await db.execute(
+        select(ScanJob.repo_id, ScanJob.risk_score, ScanJob.score_version)
+        .where(
+            ScanJob.repo_id.in_(repo_ids),
+            ScanJob.status == ScanStatus.SUCCEEDED,
+            ScanJob.risk_score.is_not(None),
+        )
+        .order_by(ScanJob.created_at.desc())
+        .limit(TREND_ROW_CAP)
+    )).all()
+    for rid, score, version in rows:
+        history.setdefault(rid, []).append((score, version))
+
+    def trend_for(rid: str) -> list[int]:
+        newest_first = history.get(rid, [])
+        if not newest_first:
+            return []
+        version = newest_first[0][1]
+        same = [score for score, v in newest_first if v == version][:TREND_POINTS]
+        return list(reversed(same))
+
     return {
-        rid: RepoStatus(latest=by_repo.get(rid), scanning=rid in running)
+        rid: RepoStatus(latest=by_repo.get(rid), scanning=rid in running, trend=trend_for(rid))
         for rid in repo_ids
     }
 
+
+# Sparkline length, and a ceiling on rows read for it across a whole list.
+TREND_POINTS = 8
+TREND_ROW_CAP = 5000
 
 # Group names are headings people type; keep them short and tidy.
 MAX_GROUP_LEN = 80

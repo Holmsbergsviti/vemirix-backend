@@ -297,3 +297,4 @@ async def test_list_carries_latest_scan_and_running_flag(
     assert row["latest_scan"]["risk_score"] == 40  # newest *succeeded*, not the failed one
     assert row["latest_scan"]["high_count"] == 1
     assert row["scanning"] is True
+    assert row["trend"] == [80, 40]  # oldest first, failed and running scans left out
