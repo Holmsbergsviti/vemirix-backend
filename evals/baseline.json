@@ -1,11 +1,11 @@
 {
   "summary": {
-    "true_positives": 107,
+    "true_positives": 115,
     "false_negatives": 0,
     "false_positives": 0,
     "duplicates": 0,
     "unlabelled": 0,
-    "reported_total": 107,
+    "reported_total": 115,
     "precision": 1.0,
     "recall": 1.0,
     "f1": 1.0,
@@ -119,6 +119,16 @@
       "reported_total": 3,
       "expected_total": 3,
       "true_positives": 3,
+      "false_negatives": [],
+      "false_positives": [],
+      "duplicates": [],
+      "unlabelled": []
+    },
+    {
+      "case": "sast_node_tickets",
+      "reported_total": 8,
+      "expected_total": 8,
+      "true_positives": 8,
       "false_negatives": [],
       "false_positives": [],
       "duplicates": [],

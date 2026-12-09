@@ -24,21 +24,32 @@ It runs in CI in seconds.
 
 ## Current baseline
 
-Recorded 08.12.2026 against `evals/corpus` and `evals/history` (20 cases, 107
+Recorded 09.12.2026 against `evals/corpus` and `evals/history` (21 cases, 115
 labelled issues), secrets + SAST + git-history scanners.
 
 | Metric | Value | Reading |
 |---|---|---|
 | **Precision** | **100%** | |
-| **Recall** | **100%** | 107 of 107 real issues found. |
+| **Recall** | **100%** | 115 of 115 real issues found. |
 | F1 | 100% | |
 | Reports per issue | 1.00 | |
-| True positives | 107 | |
+| True positives | 115 | |
 | False negatives | 0 | |
 | False positives | 0 | |
 | Duplicates | 0 | |
 
-The case added on 08.12.2026 is `sast_flask_rentals`, a Flask rental app
+The case added on 09.12.2026 is `sast_node_tickets`, an Express + EJS app
+shaped like the "eventdesk" repository a user checked Vemirix against. Before
+the fix it scored 1 of 8 found and 4 false positives: there were no detectors
+for template XSS, JWT algorithm confusion, mass assignment, prototype pollution
+or ReDoS, and the redirect and SQL rules were pattern-only, so a validated
+`next`, a fixed `/events/${slug}` path, a `?` placeholder list and column names
+filtered against an allow-list were all reported. The new checks and the
+placeholder and redirect handling are in `docs/scanning.md` under *Static
+analysis outside Python*. On eventdesk itself the five missed classes are now
+found and the seven false positives are gone.
+
+The case before it, added on 08.12.2026, is `sast_flask_rentals`, a Flask rental app
 shaped like the "toolshed" repository whose owner checked a Vemirix report
 against six known vulnerabilities. Before the fix it scored 1 of 5 found and
 1 false positive: the SQL injection was missed (the query is assembled from an

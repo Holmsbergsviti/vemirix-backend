@@ -133,8 +133,39 @@ _NO_PROPAGATION = re.compile(
 )
 
 # An expression made only of a constant name or a number is not dynamic in
-# any way that matters: `"SELECT * FROM " + TABLE` is a fixed query.
-_CONSTANT_EXPR = re.compile(r"^(?:(?:this|self|static|Self)\s*(?:\.|::|->))?[A-Z][A-Z0-9_]*$|^\d+$")
+# any way that matters: `"SELECT * FROM " + TABLE` is a fixed query. Neither
+# is a lookup in a constant table, `ORDER BY ${SORTS[sort]}`: whatever the key,
+# the text comes from the table (or is `undefined`, which is a syntax error,
+# not an injection).
+_CONSTANT_EXPR = re.compile(
+    r"^(?:(?:this|self|static|Self)\s*(?:\.|::|->))?[A-Z][A-Z0-9_]*$|^\d+$"
+    r"|^[A-Z][A-Z0-9_]*\[[^\[\]]+\]$"
+)
+
+# SQL fragments a query may splice safely, because the text is not the
+# customer's:
+#
+# - a placeholder list, `ids.map(() => '?').join(', ')`,
+#   `implode(',', array_fill(0, count($ids), '?'))`, `strings.Repeat("?,", n)`:
+#   every literal in the expression is a placeholder or punctuation;
+# - assignments over allow-listed names, `keys.map((k) => `${k} = ?`)`, where
+#   `keys` was filtered through `.includes()` / `.has()` against a list the
+#   service holds. The column names come from that list, the values go in as
+#   bound parameters.
+_STRING_LITERAL = re.compile(r"""(?P<q>["'`])(?P<body>(?:\\.|(?!(?P=q)).)*)(?P=q)""")
+_PLACEHOLDER_TEXT = re.compile(r"""^[\s?,()$\d=:@%s]*$""")
+_LIST_BUILDER = re.compile(
+    r"\.map\s*\(|\.fill\s*\(|\bArray\s*\(|\.repeat\s*\(|\bRepeat\s*\(|\barray_fill\s*\(|\bnCopies\s*\("
+    r"|\bEnumerable\.Repeat\s*\(|\.join\s*\(|\bimplode\s*\(|\bString\.join\s*\("
+)
+_ALLOW_LIST_FILTER = re.compile(
+    r"\.filter\s*\(\s*\(?\s*(?P<p>[A-Za-z_$][\w$]*)\s*\)?\s*=>\s*[\w$.]+\.(?:includes|has|hasOwnProperty)\s*\(\s*(?P=p)\s*\)"
+    r"|\.filter\s*\(\s*\(?\s*(?P<q>[A-Za-z_$][\w$]*)\s*\)?\s*=>\s*Object\.hasOwn\s*\(\s*[\w$.]+\s*,\s*(?P=q)\s*\)"
+    r"|\barray_intersect(?:_key)?\s*\("
+)
+_MAP_TEMPLATE = re.compile(
+    r"""\.map\s*\(\s*\(?\s*(?P<p>[A-Za-z_$][\w$]*)\s*\)?\s*=>\s*(?P<body>`[^`]*`|["'][^"']*["'](?:\s*\+\s*[\w$]+(?:\s*\+\s*["'][^"']*["'])?)?|[\w$]+\s*\+\s*["'][^"']*["'])\s*\)"""
+)
 
 _LINE_COMMENT: dict[str, tuple[str, ...]] = {
     "javascript": ("//", "/*", "*"),
@@ -250,6 +281,8 @@ class FileContext:
         # where each of those names got its input from (None: this file).
         self._before: list[re.Pattern[str] | None] = []
         self._origins_before: list[dict[str, str | None]] = []
+        # name -> [(line, right-hand side)], in file order.
+        self._assignments: dict[str, list[tuple[int, str]]] = {}
         self._collect(lines, sorted(seeds or [], key=lambda s: s.start))
 
     def _is_source(self, text: str) -> bool:
@@ -297,6 +330,8 @@ class FileContext:
                         changed = True
             for m in assign.finditer(line):
                 rhs = m.group("rhs")
+                for name in _names(m.group("lhs"), self.language):
+                    self._assignments.setdefault(name, []).append((lineno, rhs))
                 hit = pattern.search(rhs) if pattern else None
                 tainted = (
                     bool(self._is_source(rhs) or hit)
@@ -370,7 +405,60 @@ class FileContext:
             text = text[:start] + " " + text[end:]
         return text
 
-    def dynamic(self, line: str, values_only: bool = False) -> bool:
+    def assigned_from(self, name: str, lineno: int) -> tuple[int, str] | None:
+        """The last assignment to `name` above `lineno`: (line, right-hand side)."""
+        last = None
+        for at, rhs in self._assignments.get(name, ()):
+            if at >= lineno:
+                break
+            last = (at, rhs)
+        return last
+
+    def _sql_fragment(self, expr: str, lineno: int, depth: int = 0) -> bool:
+        """`expr` names SQL text the service built from placeholders or an allow-list."""
+        if depth > 3 or not re.fullmatch(r"\$?[A-Za-z_][\w$]*", expr):
+            return False
+        found = self.assigned_from(expr, lineno)
+        if not found:
+            return False
+        at, rhs = found
+        return _placeholder_list(rhs) or self._allow_listed_map(rhs, at, depth)
+
+    def _allow_listed(self, name: str, lineno: int, depth: int) -> bool:
+        """`name` holds only values that passed an allow-list (or constants)."""
+        if _CONSTANT_EXPR.match(name):
+            return True
+        found = self.assigned_from(name, lineno)
+        if not found or depth > 3:
+            return False
+        at, rhs = found
+        if _ALLOW_LIST_FILTER.search(rhs):
+            return True
+        base = re.match(r"\s*([A-Za-z_$][\w$]*)\s*(?:\.(?:filter|slice|concat)\b|;|$)", rhs)
+        return bool(base and base.group(1) != name and self._allow_listed(base.group(1), at, depth + 1))
+
+    def _allow_listed_map(self, rhs: str, at: int, depth: int) -> bool:
+        m = _MAP_TEMPLATE.search(rhs)
+        if not m:
+            return False
+        body, param = m.group("body"), m.group("p")
+        # The template may splice only the callback's own parameter...
+        spliced = {e.strip() for e in re.findall(r"\$\{([^}]*)\}", body)}
+        spliced |= set(re.findall(r"[A-Za-z_$][\w$]*", re.sub(_STRING_LITERAL, " ", body)))
+        if spliced - {param}:
+            return False
+        # ... its fixed text may be placeholders only ...
+        text = re.sub(r"\$\{[^}]*\}", "", body)
+        literals = [lit.group("body") for lit in _STRING_LITERAL.finditer(text)] or [text.strip("`")]
+        if not all(_PLACEHOLDER_TEXT.match(lit) for lit in literals):
+            return False
+        # ... and what it maps over must have passed an allow-list.
+        target = re.match(r"\s*([A-Za-z_$][\w$]*)", rhs[: m.start()] or "")
+        if target and rhs[: m.start()].strip() == target.group(1):
+            return self._allow_listed(target.group(1), at, depth + 1)
+        return bool(_ALLOW_LIST_FILTER.search(rhs[: m.start()]))
+
+    def dynamic(self, line: str, values_only: bool = False, lineno: int | None = None) -> bool:
         """
         The line splices a non-constant expression into a string.
 
@@ -385,6 +473,8 @@ class FileContext:
             if _CONSTANT_EXPR.match(expr):
                 continue
             if values_only and _identifier_position(line, start, end):
+                continue
+            if values_only and lineno is not None and self._sql_fragment(expr, lineno):
                 continue
             return True
         return False
@@ -402,6 +492,16 @@ class FileContext:
                 for m in _PHP_INTERPOLATED.finditer(lit.group(1)):
                     offset = lit.start(1)
                     yield offset + m.start(1), offset + m.end(1), m.group(1)
+
+
+def _placeholder_list(rhs: str) -> bool:
+    """`rhs` builds a list of bound-parameter placeholders and nothing else."""
+    if not _LIST_BUILDER.search(rhs):
+        return False
+    literals = [m.group("body") for m in _STRING_LITERAL.finditer(rhs)]
+    if not literals or not any("?" in lit or re.search(r"\$\d|%s|@p", lit) for lit in literals):
+        return False
+    return all(_PLACEHOLDER_TEXT.match(lit) and "${" not in lit for lit in literals)
 
 
 _PHP_DOUBLE_QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')

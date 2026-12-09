@@ -335,3 +335,190 @@ def test_secret_fallback_is_reported_and_a_guard_clears_it():
     assert scanner.scan_source("const port = process.env.PORT || '3000';", "javascript", "s.ts") == []
     assert scanner.scan_source("key = os.getenv('API_KEY', '')", "python", "s.py") == []
     assert scanner.scan_source("SECRET_KEY = os.environ.get('SECRET_KEY', 'insecure')", "python", "s.py")
+
+
+# ── Redirects that cannot leave the site ─────────────────────────────────────
+
+def test_redirect_to_fixed_relative_path_is_not_reported():
+    code = "router.post('/c', (req, res) => {\n  res.redirect(`/events/${req.params.slug}#c`);\n});"
+    assert "VX-JS-REDIRECT" not in _scan(code, "javascript")
+
+
+def test_redirect_to_slash_plus_input_is_still_reported():
+    # `"/" + "/evil.test"` is `//evil.test`, another host.
+    code = "app.get('/r', (req, res) => {\n  res.redirect('/' + req.query.to);\n});"
+    assert "VX-JS-REDIRECT" in _scan(code, "javascript")
+
+
+def test_redirect_through_repository_validator_is_not_reported():
+    code = "\n".join([
+        "function safeNext(v) {",
+        "  if (!v.startsWith('/') || v.startsWith('//')) return '/';",
+        "  return v;",
+        "}",
+        "app.post('/login', (req, res) => {",
+        "  const next = safeNext(req.body.next);",
+        "  res.redirect(next);",
+        "});",
+        "app.post('/logout', (req, res) => {",
+        "  const target = req.body.next;",
+        "  res.redirect(target);",
+        "});",
+    ])
+    hits = PolyglotSASTScanner(Path("."), ignore=IgnoreRules()).scan_text(code, "javascript", "auth.js")
+    assert [(f.extra["test_id"], f.line_start) for f in hits] == [("VX-JS-REDIRECT", 11)]
+
+
+# ── SQL placeholders and allow-lists ─────────────────────────────────────────
+
+def test_placeholder_list_is_not_sql_injection():
+    code = "\n".join([
+        "const marks = ids.map(() => '?').join(', ');",
+        "db.prepare(`SELECT * FROM t WHERE id IN (${marks})`).all(...ids);",
+    ])
+    assert "VX-SQL" not in _scan(code, "javascript")
+
+
+def test_allow_listed_column_fragment_is_not_sql_injection():
+    code = "\n".join([
+        "const cols = Object.keys(input).filter((k) => ALLOWED.includes(k));",
+        "const sets = cols.map((k) => `${k} = ?`).join(', ');",
+        "db.prepare(`UPDATE users SET ${sets} WHERE id = ?`).run(...vals, id);",
+    ])
+    assert "VX-SQL" not in _scan(code, "javascript")
+
+
+def test_unfiltered_column_fragment_is_still_sql_injection():
+    code = "\n".join([
+        "const cols = Object.keys(input);",
+        "const sets = cols.map((k) => `${k} = ?`).join(', ');",
+        "db.prepare(`UPDATE users SET ${sets} WHERE id = ?`).run(...vals, id);",
+    ])
+    assert "VX-SQL" in _scan(code, "javascript")
+
+
+# ── New detectors ────────────────────────────────────────────────────────────
+
+def test_jwt_algorithm_from_token_header():
+    decoded = "const header = JSON.parse(atob(parts[0]));\nconst ok = verifySig(header.alg, data, sig);"
+    written = "const header = { alg: 'HS256' };\nconst sig = sign(header.alg, data);"
+    assert "VX-JWT-ALG-HEADER" in _scan(decoded, "javascript")
+    assert "VX-JWT-ALG-HEADER" not in _scan(written, "javascript")
+    assert "VX-JWT-ALG-HEADER" not in _scan("if (header.alg !== 'HS256') throw new Error('alg');", "javascript")
+
+
+def test_jwt_public_key_without_algorithms():
+    assert "VX-JS-JWT-KEYALG" in _scan("jwt.verify(token, publicKey);", "javascript")
+    assert "VX-JS-JWT-KEYALG" not in _scan("jwt.verify(token, publicKey, { algorithms: ['RS256'] });", "javascript")
+    assert "VX-JS-JWT-KEYALG" not in _scan("jwt.verify(token, publicKey, {\n  algorithms: ['RS256'],\n});", "javascript")
+    assert "VX-JS-JWT-MIXED" in _scan("jwt.verify(t, k, { algorithms: ['HS256', 'RS256'] });", "javascript")
+
+
+@pytest.mark.parametrize("line", [
+    "const keys = Object.keys(req.body);",
+    "await User.create(req.body);",
+    "Object.assign(user, req.body);",
+    "await User.findByIdAndUpdate(id, req.body);",
+    "await repo.update({ ...req.body }, { where: { id } });",
+])
+def test_mass_assignment(line):
+    assert "VX-JS-MASS" in _scan(line, "javascript")
+
+
+@pytest.mark.parametrize("line", [
+    "if (Object.keys(req.body).length === 0) return res.sendStatus(400);",
+    "await User.create(_.pick(req.body, ['name', 'bio']));",
+])
+def test_mass_assignment_safe_forms(line):
+    assert "VX-JS-MASS" not in _scan(line, "javascript")
+
+
+def test_prototype_pollution_through_repository_merge():
+    code = "\n".join([
+        "function merge(target, source) {",
+        "  for (const key of Object.keys(source)) {",
+        "    if (typeof source[key] === 'object') merge(target[key] = target[key] || {}, source[key]);",
+        "    else target[key] = source[key];",
+        "  }",
+        "  return target;",
+        "}",
+        "app.post('/prefs', (req, res) => res.json(merge(prefs, req.body)));",
+        "app.post('/defaults', (req, res) => res.json(merge(prefs, DEFAULTS)));",
+    ])
+    hits = PolyglotSASTScanner(Path("."), ignore=IgnoreRules()).scan_text(code, "javascript", "a.js")
+    assert [(f.extra["test_id"], f.line_start) for f in hits] == [("VX-JS-PROTO-MERGE", 8)]
+
+
+def test_guarded_merge_is_not_reported():
+    code = "\n".join([
+        "function merge(target, source) {",
+        "  for (const key of Object.keys(source)) {",
+        "    if (key === '__proto__' || key === 'constructor') continue;",
+        "    if (typeof source[key] === 'object') merge(target[key] = target[key] || {}, source[key]);",
+        "    else target[key] = source[key];",
+        "  }",
+        "}",
+        "app.post('/prefs', (req, res) => res.json(merge(prefs, req.body)));",
+    ])
+    assert "VX-JS-PROTO-MERGE" not in _scan(code, "javascript")
+
+
+def test_lodash_merge_of_request_input():
+    assert "VX-JS-PROTO" in _scan("_.merge(config, req.body);", "javascript")
+    assert "VX-JS-PROTO" not in _scan("_.merge(config, DEFAULTS);", "javascript")
+
+
+@pytest.mark.parametrize("regex", [
+    r"^([a-zA-Z0-9_.+-]+)*@example\.com$",
+    r"^(\d+\s?)+$",
+    r"^(a+)+$",
+    r"^(\w|\d)+$",
+    r"^(a[a-z]+)*$",
+])
+def test_redos_nested_quantifiers(regex):
+    from app.scanners.polyglot.structure import nested_quantifier
+    assert nested_quantifier(regex)
+
+
+@pytest.mark.parametrize("regex", [
+    r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+    r"^(\d+\.)*\d+$",
+    r"^\d{4}-\d{2}-\d{2}$",
+    r"^(\w+\s)*\w+$",
+    r"^(?>a+)+$",
+    r"^(a++)+$",
+])
+def test_redos_linear_patterns(regex):
+    from app.scanners.polyglot.structure import nested_quantifier
+    assert nested_quantifier(regex) is None
+
+
+def test_redos_found_in_each_language():
+    assert "VX-REDOS" in _scan("const RE = /^(a+)+$/;", "javascript")
+    assert "VX-REDOS" in _scan('Pattern p = Pattern.compile("^(\\\\w+\\\\s?)+$");', "java")
+    assert "VX-REDOS" in _scan("if (preg_match('/^(a+)+$/', $s)) {}", "php")
+    assert "VX-REDOS" not in _scan('re := regexp.MustCompile(`^(a+)+$`)', "go")
+
+
+def test_template_raw_output_resolved_against_bindings(tmp_path):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "views").mkdir()
+    (tmp_path / "lib" / "fmt.js").write_text("\n".join([
+        "const esc = (s) => String(s).replace(/[&<>\"']/g, (c) => `&#${c.charCodeAt(0)};`);",
+        "function safeHtml(t) { return esc(t).split('\\n').map((p) => `<p>${p}</p>`).join(''); }",
+        "function richHtml(t) { return String(t).replace(/\\*(.+?)\\*/g, '<b>$1</b>'); }",
+        "module.exports = { safeHtml, richHtml };",
+    ]))
+    (tmp_path / "app.js").write_text("\n".join([
+        "app.get('/p', (req, res) => res.render('page', {",
+        "  intro: safeHtml(page.intro),",
+        "  review: richHtml(page.review),",
+        "  echo: req.query.q,",
+        "}));",
+    ]))
+    (tmp_path / "views" / "page.ejs").write_text(
+        "<%- include('header') %>\n<%- intro %>\n<%- review %>\n<%- echo %>\n<%= echo %>\n"
+    )
+    hits = PolyglotSASTScanner(tmp_path, ignore=IgnoreRules()).scan()
+    raw = sorted(f.line_start for f in hits if f.extra["test_id"] == "VX-JS-XSS-TEMPLATE")
+    assert raw == [3, 4]
