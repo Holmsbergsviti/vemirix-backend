@@ -279,7 +279,8 @@ pinned first, then the saved drag-and-drop order, then the rest by name.
     "created_at": "...", "finished_at": "..."
   },
   "scanning": false,
-  "trend": [61, 55, 42]
+  "trend": [61, 55, 42],
+  "scan_schedule": "off"
 }
 ```
 
@@ -305,6 +306,14 @@ characters. Layout is shared by everyone in the workspace.
 The same for several repositories at once, e.g. to rename a group or move a
 selection into one: `{"repo_ids": ["...", "..."], "group": "Core"}`.
 Returns the whole list in order. `404` if any id is not in this workspace.
+
+### `PUT /workspaces/{workspace_id}/repos/{repo_id}/schedule`
+`{"schedule": "off" | "daily" | "weekly"}`. Rescans the repository's default
+branch automatically in standard mode (the worker checks every 15 minutes and
+starts a scan once the last one is older than the interval). Scans run **as the
+member who turned it on**, with their GitHub grant; if that member leaves the
+workspace the schedule switches itself off. A busy repository or a plan limit
+just skips that round. Returns the repo.
 
 ### `PUT /workspaces/{workspace_id}/repos/order`
 Save a drag-and-drop order: `{"repo_ids": ["c", "a", "b"]}`. Each listed

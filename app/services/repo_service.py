@@ -8,8 +8,9 @@ Purpose:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
@@ -337,3 +338,82 @@ async def get_repo(
     if not repo:
         raise NotFoundError("Repository not found.")
     return repo
+
+
+# ── Scheduled scans ────────────────────────────────────────────────────────
+
+SCHEDULES = {"off": None, "daily": timedelta(days=1), "weekly": timedelta(days=7)}
+# The cron runs every 15 minutes; a scan counts as due a little early so a
+# daily schedule does not drift a whole cycle later each day.
+SCHEDULE_SLACK = timedelta(minutes=10)
+
+
+async def set_scan_schedule(
+    db: AsyncSession, workspace_id: str, repo_id: str, schedule: str, user_id: str
+) -> Repo:
+    """Turn automatic rescans of the default branch on or off for a repository."""
+    if schedule not in SCHEDULES:
+        raise ValidationError(f"Schedule must be one of: {', '.join(SCHEDULES)}.")
+    repo = await get_repo(db, workspace_id, repo_id, user_id)
+    repo.scan_schedule = schedule
+    repo.scheduled_by = user_id if schedule != "off" else None
+    logger.info("Scan schedule set", repo_id=repo_id, schedule=schedule)
+    return repo
+
+
+async def due_scheduled_repos(db: AsyncSession, now: datetime | None = None) -> list[Repo]:
+    """Repositories on a schedule whose last scan is older than their interval."""
+    now = now or datetime.now(UTC)
+    repos = (await db.execute(
+        select(Repo).where(Repo.is_active.is_(True), Repo.scan_schedule != "off")
+    )).scalars().all()
+    if not repos:
+        return []
+    last = dict((await db.execute(
+        select(ScanJob.repo_id, func.max(ScanJob.created_at))
+        .where(ScanJob.repo_id.in_([r.id for r in repos]))
+        .group_by(ScanJob.repo_id)
+    )).all())
+    due = []
+    for repo in repos:
+        interval = SCHEDULES.get(repo.scan_schedule)
+        if interval is None:
+            continue
+        at = last.get(repo.id)
+        if at is not None and at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)
+        if at is None or now - at >= interval - SCHEDULE_SLACK:
+            due.append(repo)
+    return due
+
+
+async def run_due_scans(db: AsyncSession, now: datetime | None = None) -> int:
+    """
+    Start a standard scan for every due repository. Returns how many started.
+
+    A repository whose scheduling member has left the workspace is switched
+    off; any other refusal (a scan already running, plan limits, GitHub) just
+    skips this round and is tried again on the next tick.
+    """
+    from app.services.scan_service import create_scan_job
+
+    started = 0
+    # Plain ids: a rollback after one failure expires every loaded object.
+    due = [(r.id, r.scheduled_by) for r in await due_scheduled_repos(db, now)]
+    for repo_id, user_id in due:
+        try:
+            if not user_id:
+                raise ForbiddenError("No member to run the scan as.")
+            await create_scan_job(db, repo_id, user_id, mode="standard")
+            started += 1
+        except ForbiddenError:
+            await db.rollback()
+            await db.execute(
+                update(Repo).where(Repo.id == repo_id).values(scan_schedule="off", scheduled_by=None)
+            )
+            await db.commit()
+            logger.warning("Scan schedule switched off: its member has no access", repo_id=repo_id)
+        except Exception as e:  # noqa: BLE001 - one repository must not stop the rest
+            await db.rollback()
+            logger.info("Scheduled scan skipped", repo_id=repo_id, reason=str(e))
+    return started

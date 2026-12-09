@@ -12,6 +12,7 @@ from arq.connections import RedisSettings
 
 from app.db.session import AsyncSessionLocal
 from app.services import mcp_oauth_service
+from app.services.repo_service import run_due_scans
 from app.services.scan_service import SCAN_JOB_TIMEOUT_SECONDS, fail_stale_jobs
 from app.services.session_service import purge_expired
 from app.workers.queue import get_redis_settings
@@ -32,9 +33,18 @@ async def reap_stale_scans(ctx: dict) -> int:
     return count
 
 
+async def start_scheduled_scans(ctx: dict) -> int:
+    """Start the automatic rescans that are due (see repo_service.run_due_scans)."""
+    async with AsyncSessionLocal() as db:
+        return await run_due_scans(db)
+
+
 class WorkerSettings:
     functions = [run_scan]
-    cron_jobs = [cron(reap_stale_scans, minute=set(range(0, 60, 10)), run_at_startup=True)]
+    cron_jobs = [
+        cron(reap_stale_scans, minute=set(range(0, 60, 10)), run_at_startup=True),
+        cron(start_scheduled_scans, minute={5, 20, 35, 50}),
+    ]
     redis_settings: RedisSettings = get_redis_settings()
     max_jobs = 5
     # Was 600: shorter than one SAST stage on the enterprise plan (1,800 s),

@@ -58,6 +58,15 @@ class Repo(Base, TimestampMixin):
     position: Mapped[int | None] = mapped_column(Integer, nullable=True)
     group_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
 
+    # Automatic rescans: "off", "daily" or "weekly" (default branch, standard
+    # mode). They run as `scheduled_by`, the member who turned it on, because a
+    # scan clones with a member's GitHub grant; if that member leaves the
+    # workspace the schedule is switched off rather than run as a stranger.
+    scan_schedule: Mapped[str] = mapped_column(String(10), default="off", nullable=False)
+    scheduled_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
     workspace: Mapped[Workspace] = relationship("Workspace", back_populates="repos")
     scan_jobs: Mapped[list[ScanJob]] = relationship(
         "ScanJob", back_populates="repo", cascade="all, delete-orphan"
