@@ -165,6 +165,9 @@ RULES: tuple[Rule, ...] = (
         "medium", 601,
         "An open redirect lends the service's domain to phishing links.",
         _REDIRECT_FIX, when="tainted",
+        # A written path on this site (`/events/${id}`) cannot leave it; `//`
+        # and `/\\` can, so the first character after the slash must be a name.
+        unless=_r(r"""\bres\.redirect\s*\(\s*(?:\d{3}\s*,\s*)?(?:[`'"]/[\w-]|(?:safe|sanitiz|validat)\w*\s*\()"""),
     ),
     Rule(
         "VX-JS-JWT-NONE", JS, "JWT verification accepts the `none` algorithm",

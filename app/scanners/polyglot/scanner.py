@@ -13,7 +13,13 @@ import re
 from pathlib import Path
 
 from app.scanners.base import RawFinding, ScannerBase
-from app.scanners.polyglot.context import FileContext, is_comment, parameterised_template_lines
+from app.scanners.polyglot import js_patterns
+from app.scanners.polyglot.context import (
+    FileContext,
+    fixed_sql_names,
+    is_comment,
+    parameterised_template_lines,
+)
 from app.scanners.polyglot.flow import SourceFile, analyse, parse
 from app.scanners.polyglot.rules import RULES, Rule
 from app.scanners.python.secrets import _TEST_FILENAME
@@ -137,12 +143,40 @@ class PolyglotSASTScanner(ScannerBase):
         for src in files:
             ctx = flows[src.rel].context(src)
             findings.extend(self._scan_lines(src, ctx))
+            findings.extend(self._scan_patterns(src))
         return findings
+
+    def _scan_patterns(self, src: SourceFile) -> list[RawFinding]:
+        """Multi-line JavaScript checks: see app.scanners.polyglot.js_patterns."""
+        if src.language != "javascript":
+            return []
+        out: list[RawFinding] = []
+        seen: set[tuple[str, int]] = set()
+        for check in js_patterns.CHECKS:
+            for hit in check(src):
+                if (hit.rule, hit.line) in seen:
+                    continue
+                seen.add((hit.rule, hit.line))
+                title, severity, cwe, why, fix, confidence = js_patterns.RULE_TEXT[hit.rule]
+                line = src.lines[hit.line - 1] if 0 < hit.line <= len(src.lines) else ""
+                out.append(RawFinding(
+                    scanner=self.name,
+                    severity=severity,
+                    category="sast",
+                    title=f"{title} ({hit.rule})",
+                    description=why,
+                    file_path=src.rel,
+                    line_start=hit.line,
+                    evidence=line.strip()[:_EVIDENCE_CHARS] or None,
+                    remediation=f"CWE-{cwe}. {fix}",
+                    extra={"confidence": confidence, "test_id": hit.rule, "language": SUPPORTED_LANGUAGES["javascript"]},
+                ))
+        return out
 
     def scan_text(self, text: str, language: str, rel: str) -> list[RawFinding]:
         """One file on its own, with no other files to take input from."""
         src = parse(rel, language, text.splitlines())
-        return self._scan_lines(src, analyse([src])[rel].context(src))
+        return self._scan_lines(src, analyse([src])[rel].context(src)) + self._scan_patterns(src)
 
     def _scan_lines(self, src: SourceFile, ctx: FileContext) -> list[RawFinding]:
         lines, language, rel = src.lines, src.language, src.rel
@@ -153,6 +187,7 @@ class PolyglotSASTScanner(ScannerBase):
         active = [r for r in rules if not (r.file_unless and r.file_unless.search(text))]
         url_constants = _url_constants(text)
         bound_sql = parameterised_template_lines(lines) if language == "javascript" else set()
+        sql_names = fixed_sql_names(lines) if language == "javascript" else []
 
         out: list[RawFinding] = []
         reported: dict[str, int] = {}
@@ -177,7 +212,10 @@ class PolyglotSASTScanner(ScannerBase):
                     continue
                 if rule.when == "spliced" and rule.cwe == 89 and lineno in bound_sql:
                     continue  # prisma.$queryRaw`...${x}` binds x as a parameter
-                if rule.when == "spliced" and not ctx.dynamic(line, values_only=True):
+                fixed_sql, computed_columns = sql_names[lineno - 1] if sql_names else (frozenset(), frozenset())
+                if rule.when == "spliced" and not ctx.dynamic(
+                    line, values_only=True, fixed=fixed_sql | computed_columns,
+                ):
                     continue
                 if rule.when == "dynamic" and not (tainted or ctx.dynamic(line)):
                     continue

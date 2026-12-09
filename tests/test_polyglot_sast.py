@@ -335,3 +335,98 @@ def test_secret_fallback_is_reported_and_a_guard_clears_it():
     assert scanner.scan_source("const port = process.env.PORT || '3000';", "javascript", "s.ts") == []
     assert scanner.scan_source("key = os.getenv('API_KEY', '')", "python", "s.py") == []
     assert scanner.scan_source("SECRET_KEY = os.environ.get('SECRET_KEY', 'insecure')", "python", "s.py")
+
+
+# ── Eventdesk report (Dec 2026): multi-line JavaScript checks ────────────────
+
+def _js(code: str) -> list[str]:
+    return _scan(code, "javascript", "src/lib/x.js")
+
+
+def test_recursive_merge_into_destination_is_prototype_pollution():
+    merge = (
+        "function merge(t, s) {\n"
+        "  for (const k of Object.keys(s)) {\n"
+        "    if (typeof s[k] === 'object') { t[k] = t[k] || {}; merge(t[k], s[k]); }\n"
+        "    else t[k] = s[k];\n"
+        "  }\n"
+        "  return t;\n"
+        "}\n"
+    )
+    assert "VX-JS-PROTO" in _js(merge)
+    guarded = merge.replace("  for (", "  if (s.__proto__) return t;\n  for (")
+    assert "VX-JS-PROTO" not in _js(guarded)
+    clone = (
+        "function clone(v) {\n"
+        "  const out = {};\n"
+        "  for (const k of Object.keys(v)) out[k] = clone(v[k]);\n"
+        "  return out;\n"
+        "}\n"
+    )
+    assert "VX-JS-PROTO" not in _js(clone)
+
+
+def test_markup_around_unescaped_capture_is_xss():
+    raw = "function md(t) {\n  return String(t).replace(/\\*(.+?)\\*/g, '<em>$1</em>');\n}\n"
+    assert "VX-JS-HTMLGEN" in _js(raw)
+    escaped = "function md(t) {\n  return escapeHtml(t).replace(/\\*(.+?)\\*/g, '<em>$1</em>');\n}\n"
+    assert "VX-JS-HTMLGEN" not in _js(escaped)
+
+
+@pytest.mark.parametrize(("regex", "found"), [
+    ("/^([a-z0-9_.+-]+)*@x\\.com$/", True),
+    ("/^(\\d+\\s?)+$/", True),
+    ("new RegExp('^(\\\\w+)+$')", True),
+    ("/^[a-z0-9]+(?:-[a-z0-9]+)*$/", False),
+    ("/^\\d{4}-\\d{2}-\\d{2}$/", False),
+    ("/([0-9]+)#/", False),
+])
+def test_nested_quantifier_is_redos(regex, found):
+    assert ("VX-JS-REDOS" in _js(f"const RE = {regex};\n")) is found
+
+
+def test_token_header_choosing_its_algorithm():
+    code = (
+        "const crypto = require('crypto');\n"
+        "function verify(t) {\n"
+        "  const [h, p, s] = t.split('.');\n"
+        "  const header = JSON.parse(Buffer.from(h, 'base64url'));\n"
+        "  const want = sign(header.alg, `${h}.${p}`);\n"
+        "  return crypto.timingSafeEqual(Buffer.from(s), Buffer.from(want));\n"
+        "}\n"
+    )
+    assert "VX-JS-JWT-ALG" in _js(code)
+    pinned = code.replace("  const want", "  if (header.alg !== 'HS256') throw new Error('alg');\n  const want")
+    assert "VX-JS-JWT-ALG" not in _js(pinned)
+
+
+def test_mass_assignment_versus_allow_list_and_placeholders():
+    code = (
+        "const cols = columnsOf('users');\n"
+        "const keys = Object.keys(req.body).filter((k) => cols.includes(k));\n"
+        "const sets = keys.map((k) => `${k} = ?`).join(', ');\n"
+        "db.prepare(`UPDATE users SET ${sets} WHERE id = ?`).run(...vals);\n"
+        "const keys2 = Object.keys(req.body).filter((k) => EDITABLE.includes(k));\n"
+        "const sets2 = keys2.map((k) => `${k} = ?`).join(', ');\n"
+        "db.prepare(`UPDATE users SET ${sets2} WHERE id = ?`).run(...vals);\n"
+        "const marks = ids.map(() => '?').join(', ');\n"
+        "db.prepare(`SELECT * FROM t WHERE id IN (${marks})`).all(...ids);\n"
+        "Object.assign(user, req.body);\n"
+    )
+    hits = [(f.extra["test_id"], f.line_start) for f in PolyglotSASTScanner(Path("."), ignore=IgnoreRules())
+            .scan_text(code, "javascript", "src/r.js")]
+    assert ("VX-JS-MASS", 4) in hits and ("VX-JS-MASS", 10) in hits
+    assert not [h for h in hits if h[0] == "VX-SQL"]
+    assert not [h for h in hits if h[0] == "VX-JS-MASS" and h[1] == 7]
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    ("res.redirect(`/organizer/events/${event.id}`);", False),
+    ("res.redirect('/pets/' + req.params.id);", False),
+    ("res.redirect(req.query.next);", True),
+    ("res.redirect(`/${req.query.next}`);", True),
+    ("res.redirect(safeNext(req.query.next));", False),
+])
+def test_redirect_to_a_written_local_path_is_quiet(line, found):
+    code = f"router.get('/x', (req, res) => {{\n  {line}\n}});\n"
+    assert ("VX-JS-REDIRECT" in _js(code)) is found

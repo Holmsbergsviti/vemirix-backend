@@ -165,6 +165,10 @@ _SANITIZER = re.compile(
     r"|url\.QueryEscape|CGI\.escapeHTML|ERB::Util\.h|Integer|Float|urlencode|rawurlencode|absint"
     r"|esc_(?:url|attr|html|js|sql)|sanitize_(?:file_name|key|title|text_field|user)|wp_kses\w*)\s*\("
     r"|\(int\)|\.to_i\b|\.to_f\b"
+    # The project's own validators: `safeNext(next)`, `sanitizeUrl(u)`,
+    # `validate_redirect(to)`. A function named for cleaning is taken at its word,
+    # as the Python checks do.
+    r"|\b(?:safe|sanitiz\w*|validat\w*|clean)(?:[A-Z_]\w*)?\s*\("
 )
 
 
@@ -370,9 +374,12 @@ class FileContext:
             text = text[:start] + " " + text[end:]
         return text
 
-    def dynamic(self, line: str, values_only: bool = False) -> bool:
+    def dynamic(self, line: str, values_only: bool = False, fixed: frozenset[str] = frozenset()) -> bool:
         """
         The line splices a non-constant expression into a string.
+
+        Names in `fixed` hold text the code wrote itself (see
+        `fixed_sql_names`) and do not count either.
 
         With `values_only`, splices in SQL identifier position -- a table name
         after FROM, a backticked column, a `table.column` qualifier -- do not
@@ -382,7 +389,7 @@ class FileContext:
         if self._format and self._format.search(line):
             return True
         for start, end, expr in self._splices(line):
-            if _CONSTANT_EXPR.match(expr):
+            if _CONSTANT_EXPR.match(expr) or expr in fixed:
                 continue
             if values_only and _identifier_position(line, start, end):
                 continue
@@ -499,3 +506,58 @@ def parameterised_template_lines(lines: list[str]) -> set[int]:
         # Only the tail matters for spotting a tag that ends one line.
         text_so_far = (text_so_far + line + "\n")[-200:]
     return safe
+
+
+# ── SQL text the code assembled from its own pieces ─────────────────────────
+
+_JS_ASSIGN = re.compile(r"(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?P<rhs>.+)")
+# `ids.map(() => '?').join(', ')`, `Array(n).fill('?')`, `'?, '.repeat(n)`,
+# `ids.map((_, i) => `$${i + 1}`)`: one placeholder per value.
+_PLACEHOLDERS = re.compile(
+    r"""\.map\(\s*\(?[\w$,\s]*\)?\s*=>\s*(?:['"`]\?['"`]|`\$\$\{[^}]*\}`)\s*\)"""
+    r"""|\.fill\(\s*['"]\?['"]\s*\)|['"]\?,?\s*['"]\.repeat\("""
+)
+# `keys.filter((k) => ALLOWED.includes(k))`: names chosen from a fixed list.
+_ALLOWLIST_FILTER = re.compile(
+    r"\.filter\(\s*\(?\s*(?P<v>[\w$]+)\s*\)?\s*=>\s*!?\s*(?P<list>[\w$.]+|\[[^\]]*\])\s*\.(?:includes|has)\(\s*(?P=v)\s*\)"
+)
+_FIXED_LIST = re.compile(r"^\[|^(?:[\w$]+\.)?[A-Z][A-Z0-9_]*$")
+
+
+def fixed_sql_names(lines: list[str]) -> list[tuple[frozenset[str], frozenset[str]]]:
+    """
+    Per line (index 0 = line 1), the JavaScript names that hold SQL text the
+    code itself wrote, so splicing them is not injection: (fixed, computed).
+
+    - placeholders, one `?` per value, and anything built from them;
+    - names chosen by filtering against a fixed list (an array literal or an
+      UPPER_CASE constant) and text built only from those.
+
+    `computed` are names filtered against a list computed at run time
+    (`columns.includes(key)` where columns comes from the table itself). That
+    keeps the SQL well-formed, but which columns get written is still up to
+    the client: mass assignment, reported by its own rule rather than as SQL
+    injection. The state is tracked line by line because handlers reuse names.
+    """
+    fixed: set[str] = set()
+    computed: set[str] = set()
+    out: list[tuple[frozenset[str], frozenset[str]]] = []
+    for line in lines:
+        out.append((frozenset(fixed), frozenset(computed)))
+        m = _JS_ASSIGN.search(line)
+        if not m:
+            continue
+        name, rhs = m.group("name"), m.group("rhs")
+        fixed.discard(name)
+        computed.discard(name)
+        if _PLACEHOLDERS.search(rhs):
+            fixed.add(name)
+            continue
+        allow = _ALLOWLIST_FILTER.search(rhs)
+        if allow:
+            (fixed if _FIXED_LIST.match(allow.group("list")) else computed).add(name)
+            continue
+        used = set(re.findall(r"[A-Za-z_$][\w$]*", rhs))
+        if used & (fixed | computed) and re.search(r"\.(?:map|join)\(", rhs) and "req." not in rhs:
+            (computed if used & computed else fixed).add(name)
+    return out
