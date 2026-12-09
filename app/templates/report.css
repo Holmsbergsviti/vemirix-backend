@@ -14,37 +14,28 @@ because a 60-character key has nowhere else to go.
 
 @page {
   size: A4;
-  margin: 24mm 18mm 22mm 18mm;
+  margin: 18mm 18mm 22mm 18mm;
 
-  @top-left {
-    content: "Vemirix security report";
-    font: 7.5pt "Liberation Sans", "DejaVu Sans", sans-serif;
-    color: #6b7280;
-  }
-  @top-right {
+  @bottom-left {
     /* content is set in report.html, which knows the repository name */
     font: 7.5pt "Liberation Sans", "DejaVu Sans", sans-serif;
-    color: #6b7280;
-  }
-  @bottom-left {
-    /* content is set in report.html, which knows the report ID */
-    font: 7.5pt "Liberation Sans", "DejaVu Sans", sans-serif;
-    color: #6b7280;
+    color: #59636e;
+    border-top: 0.5pt solid #d1d9e0;
+    padding-top: 4pt;
+    vertical-align: top;
   }
   @bottom-right {
     content: "Page " counter(page) " of " counter(pages);
     font: 7.5pt "Liberation Sans", "DejaVu Sans", sans-serif;
-    color: #6b7280;
+    color: #59636e;
+    border-top: 0.5pt solid #d1d9e0;
+    padding-top: 4pt;
+    vertical-align: top;
   }
 }
 
-@page :first {
-  margin: 0;
-  @top-left { content: none; }
-  @top-right { content: none; }
-  @bottom-left { content: none; }
-  @bottom-right { content: none; }
-}
+/* The first page starts at the top edge, under the dark band. */
+@page :first { margin-top: 0; }
 
 * { box-sizing: border-box; }
 
@@ -69,10 +60,10 @@ h1, h2, h3, h4 {
 h2 {
   font-size: 15pt;
   margin: 0 0 10pt;
-  padding-bottom: 4pt;
-  border-bottom: 1.5pt solid #0b1220;
+  padding: 2pt 0 2pt 9pt;
+  border-left: 3pt solid #0d1b2a;
 }
-h2 .num { color: #0f766e; margin-right: 6pt; }
+h2.spaced { margin-top: 18pt; }
 
 h3 { font-size: 11pt; margin: 14pt 0 6pt; }
 h4 {
@@ -94,63 +85,57 @@ code, .mono {
 section { margin-bottom: 18pt; }
 .new-page { break-before: page; page-break-before: always; }
 
-/* ── Cover ─────────────────────────────────────────────────────────────── */
+/* ── Cover band and summary tiles (first page) ─────────────────────────── */
 
-.cover {
-  height: 297mm;
-  padding: 30mm 22mm 20mm;
-  position: relative;
-  border-top: 8mm solid #0b1220;
+.band-top {
+  background: #0d1b2a;
+  color: #ffffff;
+  margin: 0 -18mm 16pt;
+  padding: 16mm 18mm 9mm;
 }
-
-.brand {
-  font-size: 13pt;
+.band-top .kicker {
+  font-size: 8pt;
   font-weight: bold;
-  letter-spacing: 0.04em;
-  color: #0b1220;
-}
-.brand .mark { color: #0f766e; }
-
-.cover .kicker {
-  margin-top: 40mm;
-  font-size: 9pt;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  letter-spacing: 0.12em;
-  color: #0f766e;
+  color: #8fb3d9;
 }
+.band-top .title { font-size: 24pt; font-weight: bold; margin: 5pt 0 3pt; line-height: 1.15; }
+.band-top .repo { font-size: 13pt; color: #d6e2ee; }
+.band-top .source { font-size: 8pt; color: #8fb3d9; margin-top: 6pt; }
 
-.cover h1 {
-  font-size: 26pt;
-  margin: 4pt 0 6pt;
-  overflow-wrap: break-word;
+.tiles { display: table; width: 100%; table-layout: fixed; border-spacing: 6pt 0; border-collapse: separate; margin: 0 0 12pt; }
+.tile {
+  display: table-cell;
+  padding: 8pt 10pt 7pt;
+  border-left: 3pt solid #59636e;
+  background: #f6f8fa;
 }
+.tile .value { font-size: 20pt; font-weight: bold; line-height: 1.1; }
+.tile .value small { font-size: 8pt; font-weight: normal; color: #59636e; }
+.tile .label { font-size: 8pt; color: #59636e; margin-top: 2pt; }
+.tile-critical { background: #fdecec; border-left-color: #b91c1c; } .tile-critical .value { color: #b91c1c; }
+.tile-high     { background: #fff1e6; border-left-color: #c2410c; } .tile-high .value { color: #c2410c; }
+.tile-medium   { background: #fdf6e3; border-left-color: #a16207; } .tile-medium .value { color: #a16207; }
+.tile-low      { background: #e8f0fe; border-left-color: #2563eb; } .tile-low .value { color: #2563eb; }
+.score-tile { background: #f6f8fa; }
+.score-tile .label { font-weight: bold; }
 
-.cover .subtitle { font-size: 11pt; color: #4b5563; margin-bottom: 14mm; }
+.verdict { font-size: 9.5pt; margin-bottom: 10pt; }
 
-.cover-score {
-  display: table;
-  width: 100%;
-  border: 1pt solid #d1d5db;
-  border-left-width: 4pt;
-  margin-bottom: 10mm;
-}
-.cover-score > div { display: table-cell; vertical-align: middle; padding: 10pt 14pt; }
-.cover-score .score { width: 32mm; font-size: 30pt; font-weight: bold; line-height: 1; }
-.cover-score .score small { font-size: 10pt; color: #6b7280; font-weight: normal; }
-.cover-score .band { font-size: 13pt; font-weight: bold; }
-.cover-score .explain { color: #4b5563; font-size: 9pt; }
+h3.sub { font-size: 10.5pt; margin: 12pt 0 5pt; }
 
-.cover-meta {
-  position: absolute;
-  left: 22mm;
-  right: 22mm;
-  bottom: 20mm;
-  font-size: 8.5pt;
-  color: #4b5563;
-  border-top: 0.75pt solid #d1d5db;
-  padding-top: 6pt;
-}
-.cover-meta span { margin-right: 14pt; }
+table.tight td, table.tight th { padding: 3pt 6pt; }
+table.files td { font-size: 8.5pt; }
+table.index td { font-size: 8.5pt; padding: 2.5pt 4pt; border-bottom: none; }
+table.index a { color: #0969da; text-decoration: none; }
+.right { text-align: right; }
+
+.dot { display: inline-block; width: 6pt; height: 6pt; }
+.dot-critical { background: #b91c1c; } .dot-high { background: #c2410c; }
+.dot-medium { background: #a16207; } .dot-low { background: #2563eb; } .dot-info { background: #6b7280; }
+.count-critical { color: #b91c1c; } .count-high { color: #c2410c; }
+.count-medium { color: #a16207; } .count-low { color: #2563eb; } .count-info { color: #6b7280; }
 
 /* Risk band colours, used for the score and the band text. */
 .band-critical { color: #b91c1c; border-left-color: #b91c1c !important; }
@@ -227,28 +212,51 @@ table.facts th {
 .two-col > div { display: table-cell; vertical-align: top; }
 .two-col > div:first-child { padding-right: 8mm; }
 
-/* ── Findings ──────────────────────────────────────────────────────────── */
+/* ── Findings: a band per severity, a card per finding ────────────────── */
 
-.finding { margin-bottom: 14pt; }
-
-/* The heading and its fact table stay together; long evidence below may
-   continue on the next page instead of leaving half a page blank. */
-.finding-head { break-inside: avoid; page-break-inside: avoid; }
-
-.finding h3 {
-  margin-top: 0;
-  padding-top: 8pt;
-  border-top: 0.75pt solid #d1d5db;
+.group-head {
+  margin: 14pt 0 8pt;
+  padding: 6pt 10pt;
+  background: #f6f8fa;
+  border-left: 3pt solid #59636e;
+  break-after: avoid;
+  page-break-after: avoid;
 }
-.finding h3 .fid { color: #6b7280; font-weight: normal; margin-right: 4pt; }
+.group-head .name { font-size: 12pt; font-weight: bold; }
+.group-head .count { float: right; font-size: 8pt; color: #59636e; margin-top: 3pt; }
+.group-critical { border-left-color: #b91c1c; } .group-high { border-left-color: #c2410c; }
+.group-medium { border-left-color: #a16207; } .group-low { border-left-color: #2563eb; }
+.group-info { border-left-color: #6b7280; }
+
+.card {
+  border: 0.75pt solid #d1d9e0;
+  border-left: 3pt solid #59636e;
+  padding: 8pt 10pt 4pt;
+  margin: 0 0 10pt;
+}
+.card-critical { border-left-color: #b91c1c; } .card-high { border-left-color: #c2410c; }
+.card-medium { border-left-color: #a16207; } .card-low { border-left-color: #2563eb; }
+.card-info { border-left-color: #6b7280; }
+
+/* The title, location and facts stay together; long evidence below may
+   continue on the next page instead of leaving half a page blank. */
+.card-head { break-inside: avoid; page-break-inside: avoid; margin-bottom: 5pt; }
+.card-title { font-size: 10.5pt; font-weight: bold; color: #0b1220; }
+.card-title .fid { color: #59636e; font-weight: normal; margin-right: 2pt; }
+.card-title .sev { vertical-align: 1.5pt; margin-left: 4pt; }
+.card-loc { margin-top: 2pt; font-size: 8pt; }
+.card-loc code.loc { color: #0969da; }
+.card-loc .where { color: #59636e; margin-left: 6pt; }
+.card-facts { font-size: 8pt; color: #59636e; margin-top: 2pt; }
+.card h4 { margin-top: 6pt; }
 
 pre.evidence {
   font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
   font-size: 7.5pt;
   line-height: 1.45;
-  background: #f6f7f9;
-  border: 0.5pt solid #e5e7eb;
-  border-left: 2.5pt solid #9ca3af;
+  background: #f6f8fa;
+  border: none;
+  border-left: 2.5pt solid #c2410c;
   padding: 5pt 7pt;
   margin: 0 0 6pt;
   white-space: pre-wrap;
@@ -256,6 +264,8 @@ pre.evidence {
      the only place in the report allowed to do that. */
   word-break: break-all;
 }
+
+pre.evidence .ln { color: #8c959f; margin-right: 8pt; }
 
 .callout {
   border-left: 2.5pt solid #0f766e;
@@ -282,7 +292,7 @@ ol.plan > li::before {
   top: 6pt;
   width: 15pt;
   font-weight: bold;
-  color: #0f766e;
+  color: #0d1b2a;
   font-size: 11pt;
 }
 .priority { font-size: 7.5pt; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; margin-left: 6pt; }

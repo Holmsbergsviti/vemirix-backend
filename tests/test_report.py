@@ -295,3 +295,25 @@ def test_the_report_shows_the_architecture_map():
     assert "HTTP routes" in html and "Talks to" in html and "OrderViews" in html and "stripe" in html
     # A scan without a map renders as before.
     assert "How the code fits together" not in _render_html(build_report_context(_job()))
+
+
+def test_the_report_groups_findings_like_the_archlens_report():
+    job = _job()
+    job.findings[0].file_path = "app/a.py"
+    job.findings[1].file_path = "app/a.py"
+    job.findings[1].arch_node_id = "shop:views"
+    ctx = build_report_context(job, _MAP)
+
+    # Numbered worst first, grouped by severity, open findings only.
+    assert [n for n, _ in ctx["numbered"]] == [1, 2, 3]
+    assert [sev for sev, _ in ctx["severity_groups"]] == ["critical", "high", "low"]
+    assert ctx["by_type"] == [{"label": "Code weaknesses", "worst": "critical", "count": 3}]
+    assert ctx["by_file"]["rows"] == [{"path": "app/a.py", "counts": [("critical", 1), ("low", 1)]}]
+    assert ctx["by_file"]["elsewhere"] == 1
+    assert ctx["component_names"]["shop:views"] == "OrderViews"
+
+    html = _render_html(ctx)
+    assert "Findings by type" in html and "Where they are" in html and "All findings" in html
+    assert 'id="F-1"' in html and 'href="#F-1"' in html
+    # The finding card names the component it sits in.
+    assert "OrderViews" in html.split('id="F-1"')[1]
