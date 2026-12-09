@@ -50,6 +50,14 @@ class Repo(Base, TimestampMixin):
     last_scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
+    # How the workspace lays out its repository list. Shared by every member,
+    # like a team's pinned channels: a pinned repository is listed first,
+    # `position` is the drag-and-drop order (null = after every ordered one,
+    # by name), and `group_name` files the repository under a heading.
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    position: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    group_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
     workspace: Mapped[Workspace] = relationship("Workspace", back_populates="repos")
     scan_jobs: Mapped[list[ScanJob]] = relationship(
         "ScanJob", back_populates="repo", cascade="all, delete-orphan"

@@ -253,7 +253,8 @@ sums of those scans' severity counts.
 ## Repos
 
 ### `GET /workspaces/{workspace_id}/repos`
-List all repos attached to this workspace.
+List all repos attached to this workspace, in the workspace's own order:
+pinned first, then the saved drag-and-drop order, then the rest by name.
 
 **Response `200`:** array of
 ```json
@@ -266,15 +267,46 @@ List all repos attached to this workspace.
   "name": "hello-world",
   "is_private": false,
   "default_branch": "main",
-  "description": "..."
+  "description": "...",
+  "deployed_url": null,
+  "pinned": false,
+  "position": 0,
+  "group": "Payments",
+  "latest_scan": {
+    "id": "uuid", "risk_score": 42, "score_version": 3,
+    "findings_count": 7, "critical_count": 0, "high_count": 2,
+    "medium_count": 4, "low_count": 1, "branch": "main",
+    "created_at": "...", "finished_at": "..."
+  },
+  "scanning": false
 }
 ```
 
-> Two things clients get wrong here:
+> Things clients get wrong here:
 > - the response field is **`is_private`**, while the attach request below sends
 >   **`private`**;
-> - there is **no** `created_at`, and **no** last-scan or risk-score field. Last
->   scan information comes from the scan-history endpoint below.
+> - `latest_scan` is the newest **succeeded** scan (null if none) and is only
+>   filled on this list endpoint; single-repo responses carry `null`. Full
+>   history comes from the scan-history endpoint below.
+
+### `PATCH /workspaces/{workspace_id}/repos/{repo_id}`
+Pin a repository or file it under a group. Leave a field out to keep it.
+
+```json
+{ "pinned": true, "group": "Payments" }
+```
+`"group": null` (or blank) ungroups. Group names are trimmed, at most 80
+characters. Layout is shared by everyone in the workspace.
+
+### `PATCH /workspaces/{workspace_id}/repos`
+The same for several repositories at once, e.g. to rename a group or move a
+selection into one: `{"repo_ids": ["...", "..."], "group": "Core"}`.
+Returns the whole list in order. `404` if any id is not in this workspace.
+
+### `PUT /workspaces/{workspace_id}/repos/order`
+Save a drag-and-drop order: `{"repo_ids": ["c", "a", "b"]}`. Each listed
+repository takes its index; any left out lose their place and sort after,
+by name. Returns the whole list in its new order. `422` on duplicates.
 
 ### `POST /workspaces/{workspace_id}/repos`
 Attach a GitHub repo to the workspace.
