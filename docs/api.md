@@ -782,3 +782,19 @@ set, or `last_error` explaining what failed.
 > **Verification expires after 30 days** and is re-checked automatically before
 > any scan that needs it. Domains change hands; a pass from two months ago is
 > evidence about two months ago.
+
+### Workspace webhook
+
+One webhook per workspace, managers only. Fires when a scan finishes and has
+**new critical or high findings** versus the previous scan of the same branch.
+Payload has `text` and `content`, so Slack and Discord incoming webhooks work
+as is.
+
+- `GET /workspaces/{id}/webhook` returns `{"url": ..., "secret": ...}` (both null if unset).
+- `PUT /workspaces/{id}/webhook` with `{"url": "https://..."}` sets it. https only,
+  checked by the SSRF guard. Returns a fresh `whsec_...` secret.
+- `DELETE /workspaces/{id}/webhook` removes it.
+- `POST /workspaces/{id}/webhook/test` sends a sample event; `{"status": 200, "ok": true}`.
+
+Each request carries `X-Vemirix-Signature: sha256=<hmac of body with secret>`.
+Redirects are not followed. Delivery failures never fail the scan.

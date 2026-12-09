@@ -50,6 +50,12 @@ class Workspace(Base, TimestampMixin):
     github_installation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     github_org_login: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
+    # Where to tell the team about new critical / high findings (Slack, Discord
+    # or any HTTPS endpoint). The signing secret is encrypted at rest; it is
+    # shown once, when the webhook is set. See app/services/webhook_service.py.
+    webhook_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    webhook_secret: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
     members: Mapped[list[WorkspaceMember]] = relationship(
         "WorkspaceMember", back_populates="workspace", cascade="all, delete-orphan"
     )

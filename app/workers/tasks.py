@@ -41,6 +41,7 @@ from app.scanners.python.secrets import SecretsScanner, live_digests
 from app.services.ai_usage_service import record_usage
 from app.services.report_service import build_report_context, get_scan_with_findings, render_pdf
 from app.services.storage_service import is_s3_backend, upload_pdf
+from app.services.webhook_service import notify_scan_finished
 
 logger = get_logger(__name__)
 
@@ -593,6 +594,8 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             job.finished_at = datetime.now(UTC)
             await db.commit()
             logger.info("Scan completed", job_id=scan_job_id, risk_score=job.risk_score)
+            # Tell the team about new critical / high findings. Never raises.
+            await notify_scan_finished(db, job)
 
         except asyncio.CancelledError:
             # ARQ cancels the task when the job timeout passes. CancelledError
