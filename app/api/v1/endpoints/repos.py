@@ -22,6 +22,7 @@ from app.services.repo_service import (
     list_repos,
     reorder_repos,
     repo_statuses,
+    set_scan_schedule,
     update_layout,
 )
 from app.services.scan_service import list_branches, list_scan_jobs
@@ -69,6 +70,8 @@ class RepoOut(BaseModel):
     scanning: bool = False
     # Risk of the last few finished scans, oldest first (same score version).
     trend: list[int] = []
+    # Automatic rescans of the default branch: "off", "daily" or "weekly".
+    scan_schedule: str = "off"
 
 
 class UpdateRepoRequest(BaseModel):
@@ -147,6 +150,7 @@ def _repo_out(r, status: RepoStatus | None = None) -> RepoOut:
         latest_scan=_latest_out(status.latest) if status and status.latest else None,
         scanning=bool(status and status.scanning),
         trend=status.trend if status else [],
+        scan_schedule=r.scan_schedule or "off",
     )
 
 
@@ -223,6 +227,23 @@ async def reorder_workspace_repos(
     """Save a drag-and-drop order. Returns the list in its new order."""
     repos = await reorder_repos(db, workspace_id, body.repo_ids, current_user.id)
     return await _list_out(db, repos)
+
+
+class ScheduleRequest(BaseModel):
+    schedule: str = Field(pattern="^(off|daily|weekly)$")
+
+
+@router.put("/{repo_id}/schedule", response_model=RepoOut)
+async def set_workspace_repo_schedule(
+    workspace_id: str, repo_id: str, body: ScheduleRequest, current_user: CurrentUser, db: DBDep,
+):
+    """
+    Rescan this repository's default branch automatically (standard mode).
+    The scans run as you, with your GitHub access; if you leave the workspace
+    the schedule is switched off.
+    """
+    repo = await set_scan_schedule(db, workspace_id, repo_id, body.schedule, current_user.id)
+    return _repo_out(repo)
 
 
 @router.patch("/{repo_id}", response_model=RepoOut)

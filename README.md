@@ -116,7 +116,8 @@ CI jobs and scripts use the same key with the REST API under
 ## Built for teams
 
 Personal and organisation workspaces with owner, admin and member roles,
-invite links, GitHub sign-in, scans of any branch, scan history, dismissal of
+invite links, GitHub sign-in, scans of any branch, daily or weekly automatic
+rescans, scan history, a "what changed since the last scan" comparison, dismissal of
 findings as false positive or accepted risk (carried to future scans), a
 `.vemirixignore` file, and AI usage metering. Repositories can be pinned,
 grouped and put in the team's own order, and the list returns each
