@@ -141,6 +141,12 @@ def _is_source(node: ast.AST) -> bool:
     return False
 
 
+def _constant_name(node: ast.AST) -> bool:
+    """`HOSTS`, `config.HOSTS`: named as a constant by convention."""
+    name = _dotted(node).rsplit(".", 1)[-1]
+    return len(name) > 1 and name.isupper()
+
+
 class _Taint:
     def __init__(self, names: set[str]) -> None:
         self.names = set(names)
@@ -153,6 +159,17 @@ class _Taint:
             name = _dotted(node.func).rsplit(".", 1)[-1]
             if name in _CLEANERS or _CLEANER_WORDS.search(name):
                 return False, False
+        # Input that picks an entry from a constant table is not the value it
+        # picks: `HOSTS[name]` is the allowlist we tell people to write. A
+        # `.get()` default still counts.
+        if isinstance(node, ast.Subscript) and _constant_name(node.value):
+            return False, False
+        if (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get" and _constant_name(node.func.value)
+        ):
+            results = [self.of(d) for d in (*node.args[1:], *(k.value for k in node.keywords))]
+            return any(t for t, _ in results), any(d for _, d in results)
         if _is_source(node):
             return True, True
         if isinstance(node, ast.Name):

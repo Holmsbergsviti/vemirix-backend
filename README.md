@@ -103,6 +103,21 @@ AI that guesses is worse than no AI. Vemirix's agent has to show its work:
 Works with OpenAI or Anthropic models. Without an AI key, every other part of
 Vemirix still works.
 
+### Fix with AI
+
+Pick a code finding and the agent writes the smallest fix and opens a pull
+request. A person always merges it.
+
+- The scanners run again on the changed code first. If the finding is still
+  there, or something new appears, no pull request is opened.
+- It only edits existing code: never CI files, lockfiles or the ignore file, and
+  it may not silence a scanner. When there is no small, safe fix it says so.
+- Only people with write access to the repository on GitHub can ask. The model
+  never holds a GitHub token, and repository code is never run.
+- Leaked credentials and dependency upgrades are not fixed this way.
+
+Setup: [`DEPLOY.md`](DEPLOY.md#ai-fix-pull-requests).
+
 ## For AI agents and CI
 
 Add Vemirix to **claude.ai or Claude Desktop** as a custom connector with the

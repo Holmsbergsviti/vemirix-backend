@@ -36,7 +36,8 @@ CI runs exactly these three. All must pass before merging.
   (`ALTER TYPE ... ADD VALUE` on Postgres) AND the ORM Enum list.
 - **Scanner changes**: must not drop precision/recall in `evals/`. Only move the
   baseline with `--update-baseline` and a reason in the commit message.
-- **AI triage prompts/tools** (`app/ai/agent/`): bump `PROMPT_VERSION` on any change.
+- **AI triage prompts/tools** (`app/ai/agent/`): bump `PROMPT_VERSION` on any change
+  (`FIX_PROMPT_VERSION` in `fix_prompts.py` for the fix agent).
 - **GitHub tokens**: always via `app/services/github_tokens.py`
   (`usable_token` / `workspace_token`), never `identity.access_token`. An expired
   GitHub grant is 403 `github_reauth_required`, never 401 (401 signs the user out).

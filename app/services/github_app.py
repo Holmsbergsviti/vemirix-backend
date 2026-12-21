@@ -79,6 +79,10 @@ def _raise(resp: httpx.Response, what: str) -> None:
         raise RuntimeError(f"GitHub {what} failed: HTTP {resp.status_code}")
 
 
+class AppPermissionError(RuntimeError):
+    """The App lacks a permission. The message is written for the user."""
+
+
 class GitHubApp:
     def __init__(self, client: httpx.AsyncClient | None = None) -> None:
         if not settings.github_app_enabled:
@@ -118,6 +122,88 @@ class GitHubApp:
         # parsing expires_at; renewing a little early costs nothing.
         _token_cache[installation_id] = _CachedToken(token, time.time() + 55 * 60)
         return token
+
+    async def write_token(self, installation_id: int, repo_id: int) -> str:
+        """
+        A token that can push to and open pull requests on one repository only.
+
+        Never cached: it is minted for one fix and dropped. Raises
+        `AppPermissionError` when the App was not given those permissions, or
+        the account that installed it has not accepted them yet.
+        """
+        resp = await self._client.post(
+            f"/app/installations/{installation_id}/access_tokens", headers=self._as_app(),
+            json={
+                "repository_ids": [repo_id],
+                "permissions": {"contents": "write", "pull_requests": "write"},
+            },
+        )
+        if resp.status_code in (403, 422):
+            raise AppPermissionError(
+                "The Vemirix GitHub App may not write to this repository yet. It needs Contents and "
+                "Pull requests set to read and write, accepted by the account that installed it."
+            )
+        _raise(resp, "write token")
+        return resp.json()["token"]
+
+    async def open_fix_pull_request(
+        self, token: str, owner: str, repo: str, *, base: str, base_sha: str, branch: str,
+        files: dict[str, tuple[str, str]], message: str, title: str, body: str,
+    ) -> tuple[int, str]:
+        """
+        Commit `files` (path -> (git mode, content)) on top of `base_sha` to a
+        new `branch`, open a pull request into `base`, return (number, url).
+
+        Through the API rather than `git push`, so GitHub signs the commit as
+        the App's.
+        """
+        headers = {**_HEADERS, "Authorization": f"token {token}"}
+        root = f"/repos/{owner}/{repo}"
+
+        async def call(method: str, path: str, what: str, body: dict | None = None) -> dict:
+            resp = await self._client.request(method, f"{root}{path}", headers=headers, json=body)
+            _raise(resp, what)
+            return resp.json() if resp.content else {}
+
+        base_commit = await call("GET", f"/git/commits/{base_sha}", "commit lookup")
+        tree = await call("POST", "/git/trees", "tree create", {
+            "base_tree": base_commit["tree"]["sha"],
+            "tree": [
+                {"path": path, "mode": mode, "type": "blob", "content": content}
+                for path, (mode, content) in sorted(files.items())
+            ],
+        })
+        commit = await call("POST", "/git/commits", "commit create", {
+            "message": message, "tree": tree["sha"], "parents": [base_sha],
+        })
+        await call("POST", "/git/refs", "branch create", {
+            "ref": f"refs/heads/{branch}", "sha": commit["sha"],
+        })
+        try:
+            pr = await call("POST", "/pulls", "pull request create", {
+                "title": title, "body": body, "head": branch, "base": base,
+                "maintainer_can_modify": True,
+            })
+        except Exception:
+            # Do not leave a branch nobody was told about.
+            try:
+                await call("DELETE", f"/git/refs/heads/{branch}", "branch delete")
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Fix branch left behind", branch=branch, error=str(e))
+            raise
+        return int(pr["number"]), str(pr["html_url"])
+
+    async def pull_request_is_open(
+        self, installation_id: int, owner: str, repo: str, number: int
+    ) -> bool:
+        resp = await self._client.get(
+            f"/repos/{owner}/{repo}/pulls/{number}",
+            headers=await self._as_installation(installation_id),
+        )
+        if resp.status_code == 404:
+            return False
+        _raise(resp, "pull request lookup")
+        return resp.json().get("state") == "open"
 
     async def _as_installation(self, installation_id: int) -> dict[str, str]:
         token = await self.installation_token(installation_id)

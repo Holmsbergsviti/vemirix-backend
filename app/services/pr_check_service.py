@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -55,6 +56,45 @@ MAX_ANNOTATIONS = ANNOTATIONS_PER_REQUEST
 # ── Turning it on ──────────────────────────────────────────────────────────
 
 
+async def authorize_installation(db: AsyncSession, repo: Repo, user_id: str, action: str) -> int:
+    """
+    The App installation covering `repo`, if this user may act through it.
+
+    Attaching a repository only takes read access, and a public one can be
+    read by anyone. So whatever the App does on a repository needs a person
+    who can write to it on GitHub, checked with their own token.
+    """
+    if not settings.github_app_enabled:
+        raise ValidationError(f"The GitHub App is not set up on this server, so you cannot {action}.")
+
+    identity = await db.scalar(select(GitHubIdentity).where(GitHubIdentity.user_id == user_id))
+    if not identity:
+        raise GitHubAuthError(f"Sign in with GitHub to {action}.")
+    token = await usable_token(db, identity)
+    try:
+        async with GitHubService() as gh:
+            meta = await gh.get_repo(token, repo.owner, repo.name)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code not in (403, 404):
+            raise
+        meta = {}   # cannot even read it: refused below
+    # Owner and name can be taken over by another repository after a rename.
+    if meta.get("id") is not None and int(meta["id"]) != repo.github_repo_id:
+        raise ValidationError(f"{repo.full_name} is now a different repository on GitHub. Attach it again.")
+    perms = meta.get("permissions") or {}
+    if not (perms.get("admin") or perms.get("maintain") or perms.get("push")):
+        raise ForbiddenError(f"You need write access to {repo.full_name} on GitHub to {action}.")
+
+    async with GitHubApp() as app:
+        installation_id = await app.repo_installation(repo.owner, repo.name)
+    if installation_id is None:
+        raise ValidationError(
+            f"Install the Vemirix GitHub App on {repo.full_name} first, then try again.",
+            detail={"install_url": settings.github_app_install_url},
+        )
+    return installation_id
+
+
 async def set_pr_checks(
     db: AsyncSession, workspace_id: str, repo_id: str, mode: str, user_id: str
 ) -> Repo:
@@ -69,28 +109,7 @@ async def set_pr_checks(
         logger.info("PR checks off", repo_id=repo.id)
         return repo
 
-    if not settings.github_app_enabled:
-        raise ValidationError("Pull request checks are not set up on this server.")
-
-    identity = await db.scalar(select(GitHubIdentity).where(GitHubIdentity.user_id == user_id))
-    if not identity:
-        raise GitHubAuthError("Sign in with GitHub to turn on pull request checks.")
-    token = await usable_token(db, identity)
-    async with GitHubService() as gh:
-        meta = await gh.get_repo(token, repo.owner, repo.name)
-    perms = meta.get("permissions") or {}
-    if not (perms.get("admin") or perms.get("maintain") or perms.get("push")):
-        raise ForbiddenError(
-            f"You need write access to {repo.full_name} on GitHub to turn on pull request checks."
-        )
-
-    async with GitHubApp() as app:
-        installation_id = await app.repo_installation(repo.owner, repo.name)
-    if installation_id is None:
-        raise ValidationError(
-            f"Install the Vemirix GitHub App on {repo.full_name} first, then try again.",
-            detail={"install_url": settings.github_app_install_url},
-        )
+    installation_id = await authorize_installation(db, repo, user_id, "turn on pull request checks")
 
     repo.pr_checks = mode
     repo.pr_checks_by = user_id

@@ -186,7 +186,8 @@ error.
 ### `GET /github/app`
 Whether automatic pull request checks are set up on this server:
 `{"enabled": true, "install_url": "https://github.com/apps/<slug>/installations/new"}`
-(`install_url` is null when disabled).
+(`install_url` is null when disabled). Also `fix_enabled` and
+`fix_unavailable_reason`: whether "Fix with AI" can run here, and if not, why.
 
 ### `POST /github/webhook`
 GitHub App webhook deliveries. No user auth: the body must carry a valid
@@ -628,6 +629,32 @@ category, title and file (line may differ) before scoring and AI triage.
 ### `DELETE /scans/{scan_id}/findings/{finding_id}/dismiss`
 Count the finding again (also one the AI triage agent dismissed) and remove
 the repository dismissal. Same response shape.
+
+### `POST /scans/{scan_id}/findings/{finding_id}/fix`
+Has the AI write a fix for a code finding (`sast`, `configuration`, `logic`) and
+open a pull request into the scanned branch. Returns `202` with the fix attempt;
+the worker does the rest, so poll `GET /scans/{id}/fixes`. Needs write access to
+the repository on GitHub (`403`). `422` when the finding cannot be fixed by a
+code change, came from a pull request check, or the server has no GitHub App or
+AI provider; `402` when the plan has no AI; `409` when a fix is in progress or
+its pull request is still open (`detail.pr_url`); `429` at the workspace cap.
+
+### `GET /scans/{scan_id}/fixes`
+The scan's fix attempts, newest first:
+```json
+{
+  "id": "...", "finding_id": "...",
+  "status": "queued | running | succeeded | failed",
+  "verification": "verified | partial | null",
+  "base_branch": "main", "branch": "vemirix/fix-1a2b3c4d",
+  "pr_number": 12, "pr_url": "https://github.com/acme/shop/pull/12",
+  "summary": "...", "diff": "--- a/app.py ...", "error_message": null,
+  "created_at": "...", "finished_at": "..."
+}
+```
+`verified`: the scanners no longer report the finding, and report nothing new.
+`partial`: nothing new, but only the AI triage agent had seen the finding.
+`failed`: no pull request was opened; `error_message` says why. `diff` is masked.
 
 ### `GET /workspaces/{workspace_id}/repos/{repo_id}/dismissals`
 The repository's dismissals, newest first:

@@ -271,6 +271,20 @@ The API's webhook endpoint answers `404` until all four variables are set. The
 worker uses the App to clone the PR (forks too) and to post the result; a scan
 that cannot finish posts a *neutral* result, never a failure.
 
+## AI fix pull requests
+
+**Fix with AI** on a finding has the AI write the change and opens a pull
+request with it. It needs everything in "Pull request checks" above, plus:
+
+1. GitHub App → **Permissions** → Repository: raise **Contents** and **Pull
+   requests** to **Read and write**, then accept the new permissions on each
+   installation (Settings → Applications → Configure → *Review request*).
+2. An AI provider key on **both** the API and the worker (`ANTHROPIC_API_KEY` or
+   `OPENAI_API_KEY`, with `AI_DEFAULT_PROVIDER`), and a plan with an AI budget.
+
+Optional: `AI_FIX_MODEL_PROFILE` (`best`), `AI_FIX_MAX_TOKENS` per fix (200000),
+`MAX_FIXES_PER_WORKSPACE` at once (3), and `AI_FIX_ENABLED=false` to turn it off.
+
 ## Cost control (do this now)
 
 - Workspace → **Usage** → **Set Usage Limits**: soft `$10`, hard `$20`.
