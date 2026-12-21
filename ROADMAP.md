@@ -186,7 +186,7 @@ ready LLM. The model plans; Vemirix gives it the tools, the context, and the rai
 
 1. **Triage agent** — correlate raw findings, merge duplicates across scanners, and rank by *real* exploitability in this codebase; the biggest lever on false-positive rate.
 2. **Explanation agent** — context-aware "why it matters + attack scenario + fix," grounded strictly in the evidence (never invents CVEs or code).
-3. **Remediation agent** — draft the fix, open a **pull request**, and attach a verification checklist. Human approves the merge — always.
+3. ✅ **Remediation agent** (21.12.2026) — "Fix with AI" drafts the fix, rescans the changed code, and opens a **pull request** with a verification checklist. Human approves the merge — always. Still to do: an eval for fix quality, dependency upgrades.
 4. **Q&A agent** — "Is this repo vulnerable to X?", "What changed in our risk since last month?" answered over the repo + findings.
 5. **Scan-planning agent** — choose which scanners/depth to run based on the repo's stack and history, instead of running everything every time.
 

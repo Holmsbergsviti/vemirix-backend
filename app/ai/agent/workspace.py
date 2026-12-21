@@ -74,6 +74,10 @@ class RepoWorkspace:
             self._lines[rel] = raw.decode("utf-8", errors="replace").splitlines()
         return self._lines[rel]
 
+    def forget(self, rel_path: str) -> None:
+        """Drop a file's cached lines after it was edited on disk."""
+        self._lines.pop(rel_path, None)
+
     # ── What the model sees ────────────────────────────────────────────────
 
     def excerpt(self, rel_path: str, start: int, end: int) -> str:

@@ -18,7 +18,7 @@ from app.core.logging import get_logger
 from app.core.modes import DEFAULT_MODE, MODES, unavailable_reason
 from app.core.plans import get_budget
 from app.models.scan_job import ScanStatus
-from app.services import suppression_service
+from app.services import fix_service, suppression_service
 from app.services.scan_service import (
     cancel_scan,
     compare_scan,
@@ -271,6 +271,53 @@ async def restore_finding(scan_id: str, finding_id: str, current_user: CurrentUs
     """Count a dismissed finding again, including one the AI triage agent dismissed."""
     job, finding = await suppression_service.restore(db, scan_id, finding_id, current_user)
     return FindingChangeOut(finding=_finding_out(finding), scan=_job_out(job))
+
+
+class FixAttemptOut(BaseModel):
+    """One "Fix with AI" request, and the pull request it opened, if it did."""
+
+    id: str
+    finding_id: str
+    # "queued", "running", "succeeded" (a pull request was opened) or "failed".
+    status: str
+    # "verified": the scanners no longer report it, and report nothing new.
+    # "partial": nothing new, but only the AI triage agent had seen the finding.
+    verification: str | None
+    base_branch: str
+    branch: str | None
+    pr_number: int | None
+    pr_url: str | None
+    summary: str | None
+    # Unified diff, credentials masked. For showing, not for applying.
+    diff: str | None
+    error_message: str | None
+    created_at: str
+    finished_at: str | None
+
+
+def _fix_out(a) -> FixAttemptOut:
+    return FixAttemptOut(
+        id=a.id, finding_id=a.finding_id, status=a.status, verification=a.verification,
+        base_branch=a.base_branch, branch=a.head_branch, pr_number=a.pr_number, pr_url=a.pr_url,
+        summary=a.summary, diff=a.diff, error_message=a.error_message,
+        created_at=a.created_at.isoformat(),
+        finished_at=a.finished_at.isoformat() if a.finished_at else None,
+    )
+
+
+@router.post("/{scan_id}/findings/{finding_id}/fix", response_model=FixAttemptOut, status_code=202)
+async def fix_finding(scan_id: str, finding_id: str, current_user: CurrentUser, db: DBDep):
+    """
+    Have the AI write a fix for this finding and open a pull request with it.
+    Runs in the worker; poll `GET /scans/{id}/fixes`. Nothing is ever merged.
+    """
+    return _fix_out(await fix_service.request_fix(db, scan_id, finding_id, current_user.id))
+
+
+@router.get("/{scan_id}/fixes", response_model=list[FixAttemptOut])
+async def list_scan_fixes(scan_id: str, current_user: CurrentUser, db: DBDep):
+    """The scan's fix attempts, newest first."""
+    return [_fix_out(a) for a in await fix_service.list_fixes(db, scan_id, current_user.id)]
 
 
 class ScanComparisonOut(BaseModel):

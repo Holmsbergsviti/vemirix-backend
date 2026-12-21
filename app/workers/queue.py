@@ -23,6 +23,15 @@ def get_redis_settings() -> RedisSettings:
     return RedisSettings.from_dsn(settings.redis_url)
 
 
+async def enqueue_fix(attempt_id: str) -> None:
+    """Enqueue an AI fix attempt for the worker to pick up."""
+    from arq import create_pool
+
+    redis = await create_pool(get_redis_settings())
+    await redis.enqueue_job("run_fix", attempt_id, _job_id=f"fix-{attempt_id}")
+    await redis.aclose()
+
+
 async def enqueue_scan(job_id: str) -> None:
     """Enqueue a scan job for the worker to pick up."""
     from arq import create_pool

@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.errors import GitHubAuthError, NotFoundError, UnauthorizedError, ValidationError
 from app.core.logging import get_logger
 from app.models.user import GitHubIdentity
+from app.services.fix_service import fix_unavailable_reason
 from app.services.github_service import GitHubService
 from app.services.github_tokens import usable_token
 
@@ -73,11 +74,17 @@ class GitHubAppOut(BaseModel):
 
     enabled: bool
     install_url: str | None
+    # Whether "Fix with AI" can run here, and why not when it cannot.
+    fix_enabled: bool = False
+    fix_unavailable_reason: str | None = None
 
 
 @router.get("/app", response_model=GitHubAppOut)
 async def github_app_info(current_user: CurrentUser):
+    reason = fix_unavailable_reason()
     return GitHubAppOut(
+        fix_enabled=reason is None,
+        fix_unavailable_reason=reason,
         enabled=settings.github_app_enabled,
         install_url=settings.github_app_install_url if settings.github_app_enabled else None,
     )

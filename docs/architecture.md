@@ -107,6 +107,12 @@ Runs after scanning. Accepts a list of `CanonicalFinding` objects and returns `A
 
 **Token usage** is recorded per-task in `AIUsageRecord` for metering.
 
+**Fix agent (`app/ai/agent/fix.py`, worker task `app/workers/fix.py`).** Clones
+the branch, finds the finding again, lets the model edit the checkout through
+bounded tools, rescans, and opens a pull request with a write token scoped to
+that one repository. State is in `fix_attempts`; who may ask is decided in
+`app/services/fix_service.py`. Prompt pinned by `FIX_PROMPT_VERSION`.
+
 **Triage agent (`app/ai/agent/`).** A tool-using loop over the provider's
 `chat_with_tools`. It is given the static-analysis findings (credentials and
 dependencies excluded) and a short list of Python call sites where Bandit is

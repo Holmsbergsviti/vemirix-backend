@@ -12,10 +12,12 @@ from arq.connections import RedisSettings
 
 from app.db.session import AsyncSessionLocal
 from app.services import mcp_oauth_service
+from app.services.fix_service import fail_stale_fixes
 from app.services.pr_check_service import close_finished_checks
 from app.services.repo_service import run_due_scans
 from app.services.scan_service import SCAN_JOB_TIMEOUT_SECONDS, fail_stale_jobs
 from app.services.session_service import purge_expired
+from app.workers.fix import run_fix
 from app.workers.queue import get_redis_settings
 from app.workers.tasks import run_scan
 
@@ -29,6 +31,7 @@ async def reap_stale_scans(ctx: dict) -> int:
     """
     async with AsyncSessionLocal() as db:
         count = await fail_stale_jobs(db)
+        await fail_stale_fixes(db)
         await purge_expired(db)
         await mcp_oauth_service.purge_expired(db)
         await db.commit()
@@ -44,7 +47,7 @@ async def start_scheduled_scans(ctx: dict) -> int:
 
 
 class WorkerSettings:
-    functions = [run_scan]
+    functions = [run_scan, run_fix]
     cron_jobs = [
         cron(reap_stale_scans, minute=set(range(0, 60, 10)), run_at_startup=True),
         cron(start_scheduled_scans, minute={5, 20, 35, 50}),

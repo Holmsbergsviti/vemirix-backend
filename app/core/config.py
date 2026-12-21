@@ -159,6 +159,15 @@ class Settings(BaseSettings):
     ai_triage_model_profile: Literal["fast", "balanced", "best"] = "balanced"
     ai_triage_max_tokens: int = 400_000
 
+    # AI fix agent (app/ai/agent/fix.py): writes a fix for one finding when a
+    # member asks, and opens a pull request through the GitHub App, which needs
+    # contents:write and pull_requests:write for it. See DEPLOY.md.
+    ai_fix_enabled: bool = True
+    ai_fix_model_profile: Literal["fast", "balanced", "best"] = "best"
+    ai_fix_max_tokens: int = 200_000
+    # Fixes queued or running at once per workspace: each one is a model run.
+    max_fixes_per_workspace: int = 3
+
     # ── Agent API (API keys) ───────────────────────────────────────────────
     # Requests per minute per API key on /api/v1/agent and /mcp, with bursts up
     # to the same number. Counted per API process. 0 turns the limit off.

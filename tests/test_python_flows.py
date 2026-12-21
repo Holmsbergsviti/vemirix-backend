@@ -438,3 +438,18 @@ def test_flask_upload_keeps_client_extension():
         "    f.save(", "    if not allowed_file(f.filename):\n        abort(400)\n    f.save("
     )
     assert not [k for k in kinds(guarded) if k[0] == "upload"]
+
+
+@pytest.mark.parametrize(("url", "found"), [
+    ("HOSTS[request.args['h']]", False),
+    ("config.HOSTS.get(request.args['h'])", False),
+    ("HOSTS.get('x', request.args['h'])", True),
+    ("hosts[0] + request.args['h']", True),
+    ("request.args['HOST']", True),
+])
+def test_a_lookup_in_a_constant_table_is_an_allowlist(url, found):
+    code = (
+        "from flask import request\nimport requests\n"
+        f"@app.get('/f')\ndef f():\n    return requests.get({url}, timeout=5).text\n"
+    )
+    assert bool([k for k in kinds(code) if k[0] == "ssrf"]) is found

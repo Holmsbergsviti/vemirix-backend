@@ -297,7 +297,7 @@ async def test_turn_on_refused_when_server_not_set_up(
     resp = await client.put(url, json={"mode": "high"}, headers=auth_headers)
     assert resp.status_code == 422
     info = (await client.get("/api/v1/github/app", headers=auth_headers)).json()
-    assert info == {"enabled": False, "install_url": None}
+    assert not info["enabled"] and info["install_url"] is None
 
 
 # ── The check result ───────────────────────────────────────────────────────
