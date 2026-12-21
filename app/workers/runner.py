@@ -12,6 +12,7 @@ from arq.connections import RedisSettings
 
 from app.db.session import AsyncSessionLocal
 from app.services import mcp_oauth_service
+from app.services.pr_check_service import close_finished_checks
 from app.services.repo_service import run_due_scans
 from app.services.scan_service import SCAN_JOB_TIMEOUT_SECONDS, fail_stale_jobs
 from app.services.session_service import purge_expired
@@ -20,7 +21,8 @@ from app.workers.tasks import run_scan
 
 
 async def reap_stale_scans(ctx: dict) -> int:
-    """Fail scans whose worker died, so they stop blocking their repository.
+    """Fail scans whose worker died, so they stop blocking their repository,
+    and post the outcome of any pull request check that was left open.
 
     Also drops sign-out records and MCP OAuth codes and tokens that have
     expired anyway.
@@ -30,6 +32,8 @@ async def reap_stale_scans(ctx: dict) -> int:
         await purge_expired(db)
         await mcp_oauth_service.purge_expired(db)
         await db.commit()
+        # Pull request check runs whose scan ended without reporting back.
+        await close_finished_checks(db)
     return count
 
 

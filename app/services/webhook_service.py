@@ -113,7 +113,8 @@ async def new_findings(db: AsyncSession, job: ScanJob) -> ScanSummary:
         ScanJob.created_at < job.created_at,
     )
     query = query.where(
-        ScanJob.branch.is_(None) if job.branch is None else ScanJob.branch == job.branch
+        ScanJob.branch.is_(None) if job.branch is None else ScanJob.branch == job.branch,
+        ScanJob.pr_number.is_(None),
     )
     previous = await db.scalar(query.order_by(ScanJob.created_at.desc()).limit(1))
     if previous is None:

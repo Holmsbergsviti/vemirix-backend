@@ -39,6 +39,7 @@ from app.scanners.python.deps import DepsScanner
 from app.scanners.python.sast import SASTScanner
 from app.scanners.python.secrets import SecretsScanner, live_digests
 from app.services.ai_usage_service import record_usage
+from app.services.pr_check_service import sync_check_run
 from app.services.report_service import build_report_context, get_scan_with_findings, render_pdf
 from app.services.storage_service import is_s3_backend, upload_pdf
 from app.services.webhook_service import notify_scan_finished
@@ -138,6 +139,56 @@ def _redact(text: str, token: str | None) -> str:
         return text
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     return text.replace(token, "***").replace(basic, "***")
+
+
+async def _git(args: list[str], token: str | None, what: str) -> None:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_git_env(token),
+    )
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=CLONE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"git {what} did not finish within {CLONE_TIMEOUT_SECONDS} seconds.") from None
+    if proc.returncode != 0:
+        message = _redact(stderr.decode(errors="replace"), token)
+        raise RuntimeError(f"git {what} failed: {message[:500]}")
+
+
+async def _fetch_pull_request(
+    clone_url: str, target_dir: Path, pr_number: int, head_sha: str | None, token: str | None,
+) -> str:
+    """
+    Check out a pull request's head commit and return its hash.
+
+    A PR's branch may live in a fork, so it is not a branch of this repository
+    and `git clone --branch` cannot reach it. GitHub serves every PR head as
+    `refs/pull/<n>/head` on the base repository, and lets a client fetch any
+    reachable commit by hash, so the exact commit the check run is attached to
+    is fetched first and the PR ref is the fallback.
+    """
+    await _git(["init", "--quiet", str(target_dir)], None, "init")
+    refs = ([head_sha] if head_sha else []) + [f"refs/pull/{int(pr_number)}/head"]
+    last: Exception | None = None
+    for ref in refs:
+        try:
+            await _git(
+                ["-C", str(target_dir), "fetch", "--depth=1", "--no-tags", "--", clone_url, ref],
+                token, "fetch",
+            )
+            break
+        except RuntimeError as e:
+            last = e
+    else:
+        raise last or RuntimeError("git fetch failed")
+    await _git(["-C", str(target_dir), "checkout", "--quiet", "--detach", "FETCH_HEAD"], None, "checkout")
+    proc = await asyncio.create_subprocess_exec(
+        "git", "-C", str(target_dir), "rev-parse", "HEAD",
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    stdout, _ = await proc.communicate()
+    return stdout.decode().strip()
 
 
 async def _clone_repo(
@@ -383,13 +434,22 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
         job.status = ScanStatus.RUNNING
         job.started_at = datetime.now(UTC)
         await db.commit()
+        # PR checks: the check run on GitHub goes from queued to in progress.
+        await sync_check_run(db, job, repo)
 
         clone_dir: Path | None = None
         access_token: str | None = None
         try:
-            # Any member's GitHub token, renewed first if it has expired.
-            from app.services.github_tokens import workspace_token
-            access_token = await workspace_token(db, repo.workspace_id)
+            if job.installation_id:
+                # A pull request check clones with the GitHub App's own token
+                # for the installation that sent the webhook.
+                from app.services.github_app import GitHubApp
+                async with GitHubApp() as gh_app:
+                    access_token = await gh_app.installation_token(job.installation_id)
+            else:
+                # Any member's GitHub token, renewed first if it has expired.
+                from app.services.github_tokens import workspace_token
+                access_token = await workspace_token(db, repo.workspace_id)
 
             if not access_token:
                 raise RuntimeError(
@@ -408,9 +468,14 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
 
             # Clone to sandbox
             clone_dir = Path(tempfile.mkdtemp(prefix="vemirix-", dir=settings.clone_base_dir))
-            commit_hash = await _clone_repo(
-                clone_url, clone_dir, depth=history_depth, branch=job.branch, token=access_token,
-            )
+            if job.pr_number:
+                commit_hash = await _fetch_pull_request(
+                    clone_url, clone_dir, job.pr_number, job.head_sha, token=access_token,
+                )
+            else:
+                commit_hash = await _clone_repo(
+                    clone_url, clone_dir, depth=history_depth, branch=job.branch, token=access_token,
+                )
             job.commit_hash = commit_hash
             await db.commit()
             logger.info("Repo cloned", job_id=scan_job_id, commit=commit_hash)
@@ -595,7 +660,9 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             await db.commit()
             logger.info("Scan completed", job_id=scan_job_id, risk_score=job.risk_score)
             # Tell the team about new critical / high findings. Never raises.
-            await notify_scan_finished(db, job)
+            # A PR check reports on the pull request itself instead.
+            if not job.pr_number:
+                await notify_scan_finished(db, job)
 
         except asyncio.CancelledError:
             # ARQ cancels the task when the job timeout passes. CancelledError
@@ -614,3 +681,10 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
         finally:
             if clone_dir and clone_dir.exists():
                 shutil.rmtree(clone_dir, ignore_errors=True)
+            # Post the result on the pull request, whatever the outcome. Never
+            # raises; a check left open is closed by the worker cron.
+            if job.pr_number:
+                try:
+                    await asyncio.shield(sync_check_run(db, job, repo))
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Check run not updated", job_id=scan_job_id, error=str(e))

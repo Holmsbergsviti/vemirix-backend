@@ -153,11 +153,13 @@ Small, high-leverage improvements on the existing base.
 
 Move from "scan on demand" to "always watching."
 
-- **GitHub App** (beyond OAuth): Checks API status on commits, inline PR annotations, and a pass/fail gate.
-- **Diff-aware scanning** — on a PR, scan only what changed; report deltas, not the whole backlog. Ships as the `pr` scan mode.
-- **Scheduled rescans** + **webhooks** (scan on push / on release).
-- **Notifications** — Slack, email, and a digest of new criticals.
-- **Trends** — risk-score history per repo, mean-time-to-remediation, exposure over time.
+- [x] **GitHub App PR checks** (21.12.2026): every pull request is scanned automatically and gets a "Vemirix" check run with a pass/fail threshold, a summary and inline annotations. Fork PRs are fetched by `refs/pull/N/head` with the installation token.
+- [x] **Diff-aware scanning**: the `pr` scan mode reports only what a branch adds against its base.
+- [x] **Scheduled rescans** (daily/weekly, 09.12.2026) and a **workspace webhook** for new critical/high findings (Slack/Discord compatible).
+- [x] **Trends**: workspace risk over time, per-repo sparkline, scan comparison (new / fixed).
+- [ ] **Scan on push** to the default branch (the App already receives the events).
+- [ ] **Notifications**: email and a weekly digest.
+- [ ] **Mean-time-to-remediation** from the new/fixed history.
 
 ---
 

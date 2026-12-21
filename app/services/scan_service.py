@@ -225,11 +225,14 @@ async def _enforce_concurrency(db: AsyncSession, repo: Repo) -> None:
     paying customers.
     """
     await fail_stale_jobs(db, repo.workspace_id)
+    # Pull request checks have their own cap (pr_check_service) and never
+    # stop someone from scanning by hand.
     active_here = await db.scalar(
         select(ScanJob).where(
             ScanJob.repo_id == repo.id,
+            ScanJob.pr_number.is_(None),
             ScanJob.status.in_([ScanStatus.QUEUED, ScanStatus.RUNNING]),
-        )
+        ).limit(1)
     )
     if active_here:
         raise RateLimitError("A scan is already running for this repository.")
@@ -239,6 +242,7 @@ async def _enforce_concurrency(db: AsyncSession, repo: Repo) -> None:
         .join(Repo, Repo.id == ScanJob.repo_id)
         .where(
             Repo.workspace_id == repo.workspace_id,
+            ScanJob.pr_number.is_(None),
             ScanJob.status.in_([ScanStatus.QUEUED, ScanStatus.RUNNING]),
         )
     )
@@ -429,7 +433,11 @@ async def compare_scan(
             ScanJob.created_at < job.created_at,
         )
         query = query.where(
-            ScanJob.branch.is_(None) if job.branch is None else ScanJob.branch == job.branch
+            ScanJob.branch.is_(None) if job.branch is None else ScanJob.branch == job.branch,
+            # A PR check compares with the previous check of the same PR; any
+            # other scan never with a PR check, which holds only a diff.
+            ScanJob.pr_number.is_(None) if job.pr_number is None
+            else ScanJob.pr_number == job.pr_number,
         )
         baseline = await db.scalar(query.order_by(ScanJob.created_at.desc()).limit(1))
 

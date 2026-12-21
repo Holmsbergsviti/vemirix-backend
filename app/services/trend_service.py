@@ -125,6 +125,7 @@ async def workspace_trend(
             Repo.is_active.is_(True),
             ScanJob.status == ScanStatus.SUCCEEDED,
             or_(ScanJob.branch.is_(None), ScanJob.branch == Repo.default_branch),
+            ScanJob.pr_number.is_(None),
         )
     )
     scans = [

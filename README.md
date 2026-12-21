@@ -80,6 +80,13 @@ skipped. Full policy: [`docs/scanning.md`](docs/scanning.md).
 Plans cap what a scan may use (repo size, history depth, AI budget), so costs
 stay predictable.
 
+**Automatic pull request checks.** Install the Vemirix GitHub App and turn on
+PR checks for a repository: every pull request (forks included) gets a
+pull-request scan and a **Vemirix** check with a pass/fail result, a summary,
+and the new findings as annotations on their lines. You pick the severity that
+fails it, or report only. Make it a required check to block risky merges.
+Setup: [`DEPLOY.md`](DEPLOY.md#pull-request-checks-github-app).
+
 ## The AI triage agent, with guardrails
 
 AI that guesses is worse than no AI. Vemirix's agent has to show its work:

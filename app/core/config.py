@@ -94,6 +94,35 @@ class Settings(BaseSettings):
         """
         return f"{self.frontend_url}/auth/github/callback"
 
+    # ── GitHub App (automatic pull request checks) ─────────────────────────
+    # The same GitHub App that signs users in, with checks:write,
+    # pull_requests:read and contents:read added and the `pull_request` and
+    # `check_run` webhook events on. All four are needed for PR checks; with
+    # any missing the feature reports itself as not set up and nothing else
+    # changes. See DEPLOY.md, "Pull request checks".
+    github_app_id: str = ""
+    # The App's URL name (github.com/apps/<slug>), for the install link.
+    github_app_slug: str = ""
+    # PEM private key. Hosts that cannot hold newlines may use literal "\n".
+    github_app_private_key: str = ""
+    github_app_webhook_secret: str = ""
+    # PR checks queued or running at once per workspace. Anyone can open a pull
+    # request on a public repository, so this bounds what strangers can queue.
+    max_pr_checks_per_workspace: int = 5
+
+    @property
+    def github_app_enabled(self) -> bool:
+        return bool(
+            self.github_app_id and self.github_app_slug
+            and self.github_app_private_key and self.github_app_webhook_secret
+        )
+
+    @property
+    def github_app_install_url(self) -> str | None:
+        if not self.github_app_slug:
+            return None
+        return f"https://github.com/apps/{self.github_app_slug}/installations/new"
+
     # ── AI Providers ───────────────────────────────────────────────────────
     ai_default_provider: Literal["openai", "anthropic", "ollama"] = "openai"
     ai_default_model_profile: Literal["fast", "balanced", "best"] = "balanced"

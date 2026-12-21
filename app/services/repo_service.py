@@ -90,7 +90,12 @@ async def repo_statuses(db: AsyncSession, repo_ids: list[str]) -> dict[str, Repo
         return {}
     newest = (
         select(ScanJob.repo_id, func.max(ScanJob.created_at).label("at"))
-        .where(ScanJob.repo_id.in_(repo_ids), ScanJob.status == ScanStatus.SUCCEEDED)
+        .where(
+            ScanJob.repo_id.in_(repo_ids), ScanJob.status == ScanStatus.SUCCEEDED,
+            # A PR check scores only what one pull request adds; it says
+            # nothing about the repository, so it is not its latest scan.
+            ScanJob.pr_number.is_(None),
+        )
         .group_by(ScanJob.repo_id)
         .subquery()
     )
@@ -98,11 +103,12 @@ async def repo_statuses(db: AsyncSession, repo_ids: list[str]) -> dict[str, Repo
         select(ScanJob).join(
             newest,
             (ScanJob.repo_id == newest.c.repo_id) & (ScanJob.created_at == newest.c.at),
-        ).where(ScanJob.status == ScanStatus.SUCCEEDED)
+        ).where(ScanJob.status == ScanStatus.SUCCEEDED, ScanJob.pr_number.is_(None))
     )).scalars().all()
     running = set((await db.execute(
         select(ScanJob.repo_id).where(
             ScanJob.repo_id.in_(repo_ids),
+            ScanJob.pr_number.is_(None),
             ScanJob.status.in_((ScanStatus.QUEUED, ScanStatus.RUNNING)),
         ).distinct()
     )).scalars().all())
@@ -115,6 +121,7 @@ async def repo_statuses(db: AsyncSession, repo_ids: list[str]) -> dict[str, Repo
             ScanJob.repo_id.in_(repo_ids),
             ScanJob.status == ScanStatus.SUCCEEDED,
             ScanJob.risk_score.is_not(None),
+            ScanJob.pr_number.is_(None),
         )
         .order_by(ScanJob.created_at.desc())
         .limit(TREND_ROW_CAP)

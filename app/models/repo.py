@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, new_uuid
@@ -32,7 +32,7 @@ class Repo(Base, TimestampMixin):
     )
 
     # GitHub metadata
-    github_repo_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    github_repo_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     owner: Mapped[str] = mapped_column(String(200), nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     full_name: Mapped[str] = mapped_column(String(400), nullable=False)
@@ -66,6 +66,18 @@ class Repo(Base, TimestampMixin):
     scheduled_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+
+    # Automatic pull request checks through the GitHub App: "off", "report"
+    # (post results, never fail) or the lowest severity that fails the check
+    # ("critical", "high", "medium"). They run as `pr_checks_by`, who had write
+    # access on GitHub when they turned it on, and only for webhooks from
+    # `github_installation_id`: another workspace that attached the same public
+    # repository cannot use its owner's installation.
+    pr_checks: Mapped[str] = mapped_column(String(10), default="off", nullable=False)
+    pr_checks_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    github_installation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     workspace: Mapped[Workspace] = relationship("Workspace", back_populates="repos")
     scan_jobs: Mapped[list[ScanJob]] = relationship(

@@ -99,6 +99,10 @@ class ScanJobOut(BaseModel):
     commit_hash: str | None
     branch: str | None
     base_ref: str | None
+    # Set when a pull request started the scan (PR checks); head_sha is the
+    # PR commit the GitHub check run is attached to.
+    pr_number: int | None = None
+    head_sha: str | None = None
     started_at: str | None
     finished_at: str | None
     error_message: str | None
@@ -177,6 +181,7 @@ def _job_out(j) -> ScanJobOut:
         critical_count=j.critical_count, high_count=j.high_count,
         medium_count=j.medium_count, low_count=j.low_count, info_count=j.info_count,
         commit_hash=j.commit_hash, branch=j.branch, base_ref=j.base_ref,
+        pr_number=j.pr_number, head_sha=j.head_sha,
         started_at=j.started_at.isoformat() if j.started_at else None,
         finished_at=j.finished_at.isoformat() if j.finished_at else None,
         error_message=j.error_message,
