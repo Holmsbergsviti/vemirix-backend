@@ -630,6 +630,25 @@ category, title and file (line may differ) before scoring and AI triage.
 Count the finding again (also one the AI triage agent dismissed) and remove
 the repository dismissal. Same response shape.
 
+### `PATCH /scans/{scan_id}/findings/{finding_id}/tracking`
+Assign a finding to a workspace member and move it through the team workflow.
+Leave a field out to keep it; `"assignee_id": null` unassigns.
+
+```json
+{ "status": "in_progress", "assignee_id": "<user id>" }
+```
+
+`status` is `open`, `in_progress` or `fixed`. Both are kept for the repository
+(matched on category, title and file, like a dismissal), so the same finding in
+later scans keeps them. A finding marked `fixed` that a later scan of the
+default branch still reports goes back to `open` with `status_reopened: true`;
+feature-branch scans and PR checks never reopen it. `422` when the assignee is
+not a member of the workspace.
+
+**Response `200`:** the finding. Every finding response carries
+`status` (default `open`), `status_reopened` and `assignee` (`{ "id", "name" }`
+or null; null too once the person has left the workspace).
+
 ### `POST /scans/{scan_id}/findings/{finding_id}/fix`
 Has the AI write a fix for a code finding (`sast`, `configuration`, `logic`) and
 open a pull request into the scanned branch. Returns `202` with the fix attempt;

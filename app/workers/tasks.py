@@ -42,6 +42,7 @@ from app.services.ai_usage_service import record_usage
 from app.services.pr_check_service import sync_check_run
 from app.services.report_service import build_report_context, get_scan_with_findings, render_pdf
 from app.services.storage_service import is_s3_backend, upload_pdf
+from app.services.tracking_service import reopen_seen
 from app.services.webhook_service import notify_scan_finished
 
 logger = get_logger(__name__)
@@ -659,6 +660,14 @@ async def run_scan(ctx: dict, scan_job_id: str) -> None:
             job.finished_at = datetime.now(UTC)
             await db.commit()
             logger.info("Scan completed", job_id=scan_job_id, risk_score=job.risk_score)
+            # A finding someone marked fixed that this scan still reports goes
+            # back to open. Bookkeeping only: never fails the scan.
+            try:
+                if await reopen_seen(db, job, repo.default_branch):
+                    await db.commit()
+            except Exception as e:
+                await db.rollback()
+                logger.error("Reopening fixed findings failed", job_id=scan_job_id, error=str(e))
             # Tell the team about new critical / high findings. Never raises.
             # A PR check reports on the pull request itself instead.
             if not job.pr_number:
