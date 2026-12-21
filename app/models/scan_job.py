@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, new_uuid
@@ -64,6 +64,17 @@ class ScanJob(Base, TimestampMixin):
     branch: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # The base branch a `pr`-mode scan is diffed against; NULL for other modes.
     base_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    # Pull request checks (GitHub App). Set only on scans a pull request
+    # started: the PR, the exact commit the check run is attached to, the
+    # installation whose token clones it and posts the result, and the check
+    # run itself. check_state is "open" until the result is posted, "closed"
+    # after; the worker cron closes any a dead worker left open.
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    head_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    installation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    check_run_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    check_state: Mapped[str | None] = mapped_column(String(10), nullable=True, index=True)
 
     # Timing
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

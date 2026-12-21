@@ -84,6 +84,7 @@ actual service names if you renamed them).
 | `FRONTEND_URL` | *(your frontend URL, or the same API URL for now)* |
 | `GITHUB_CLIENT_ID` | *(from your GitHub OAuth app)* |
 | `GITHUB_CLIENT_SECRET` | *(from your GitHub OAuth app)* |
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_WEBHOOK_SECRET` | *(optional)* Automatic pull request checks. Set on **both** services; see "Pull request checks" below |
 | `OPENAI_API_KEY` | *(optional)* |
 | `ANTHROPIC_API_KEY` | *(optional)* |
 | `AI_DEFAULT_PROVIDER` | `openai`, `anthropic`, or `ollama` (free local model, see below) |
@@ -234,6 +235,41 @@ attach a repo, and start a scan; the worker picks it up from Redis, runs the
 scanners + AI, stores findings, and generates the PDF.
 
 ---
+
+## Pull request checks (GitHub App)
+
+Vemirix can scan every pull request by itself and post a **Vemirix** check on
+it: pass or fail, a summary, and the new findings as comments on their lines.
+It uses the GitHub App you already sign in with.
+
+1. GitHub → Settings → Developer settings → GitHub Apps → your Vemirix app.
+2. **General**: note the **App ID** and the URL name (`github.com/apps/<slug>`).
+   Under *Private keys* click **Generate a private key**; a `.pem` downloads.
+3. **Webhook**: tick *Active*, URL `https://<your API>/api/v1/github/webhook`,
+   and a long random **Webhook secret** (`openssl rand -hex 32`).
+4. **Permissions** → Repository: **Checks: Read and write**, **Pull requests:
+   Read-only**, **Contents: Read-only** (Metadata stays read-only).
+   **Subscribe to events**: *Pull request*, *Check run*, *Check suite*.
+   Existing installations must accept the new permissions (GitHub emails the
+   owner; or Settings → Applications → Configure → *Review request*).
+5. Set on **both** the API and the worker:
+
+   | Variable | Value |
+   |---|---|
+   | `GITHUB_APP_ID` | the App ID |
+   | `GITHUB_APP_SLUG` | the URL name |
+   | `GITHUB_APP_PRIVATE_KEY` | the whole `.pem` file. If the host cannot hold newlines, paste it with `\n` in place of each line break |
+   | `GITHUB_APP_WEBHOOK_SECRET` | the secret from step 3 |
+
+6. In Vemirix, open a repository → **Pull request checks** and pick when the
+   check should fail. You need write access to the repository on GitHub, and
+   the App installed on it (the card links to the install page).
+7. To make it block merges: GitHub repo → Settings → Branches → branch
+   protection → *Require status checks* → **Vemirix**.
+
+The API's webhook endpoint answers `404` until all four variables are set. The
+worker uses the App to clone the PR (forks too) and to post the result; a scan
+that cannot finish posts a *neutral* result, never a failure.
 
 ## Cost control (do this now)
 

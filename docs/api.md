@@ -183,6 +183,18 @@ error.
 > There is **no nested `owner` object**. The owner login is the first segment of
 > `full_name`.
 
+### `GET /github/app`
+Whether automatic pull request checks are set up on this server:
+`{"enabled": true, "install_url": "https://github.com/apps/<slug>/installations/new"}`
+(`install_url` is null when disabled).
+
+### `POST /github/webhook`
+GitHub App webhook deliveries. No user auth: the body must carry a valid
+`X-Hub-Signature-256` for `GITHUB_APP_WEBHOOK_SECRET`, else `401`. `404` when the
+App is not configured. Handles `pull_request` (opened, synchronize, reopened,
+ready_for_review), `check_run` / `check_suite` `rerequested`, and the App being
+uninstalled (PR checks switch off). Returns `202 {"result": "..."}`.
+
 ---
 
 ## Workspaces
@@ -314,6 +326,21 @@ starts a scan once the last one is older than the interval). Scans run **as the
 member who turned it on**, with their GitHub grant; if that member leaves the
 workspace the schedule switches itself off. A busy repository or a plan limit
 just skips that round. Returns the repo.
+
+### `PUT /workspaces/{workspace_id}/repos/{repo_id}/pr-checks`
+`{"mode": "off" | "report" | "critical" | "high" | "medium"}`. Scans every pull
+request automatically (`pr` mode, PR head against its base) and posts a
+**Vemirix** check run on its head commit. The mode is the lowest severity of a
+*new* finding that fails the check; `report` never fails. A scan that cannot
+finish posts `neutral`. Turning it on needs the GitHub App configured on the
+server (`422` otherwise), write access to the repository on GitHub (`403`),
+and the App installed on it (`422` with `detail.install_url`). Checks run as
+the member who turned it on and switch off if they leave. Returns the repo;
+`RepoOut.pr_checks` carries the mode.
+
+PR-check scans carry `pr_number` (and `head_sha` on `GET /scans/{id}`), are
+listed in scan history, and are left out of the repository's latest scan,
+trend and "scanning" flag. They never block a scan started by hand.
 
 ### `PUT /workspaces/{workspace_id}/repos/order`
 Save a drag-and-drop order: `{"repo_ids": ["c", "a", "b"]}`. Each listed

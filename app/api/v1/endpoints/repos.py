@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUser, DBDep
 from app.services import suppression_service
+from app.services.pr_check_service import set_pr_checks
 from app.services.repo_service import (
     MAX_GROUP_LEN,
     MAX_LAYOUT_BATCH,
@@ -72,6 +73,9 @@ class RepoOut(BaseModel):
     trend: list[int] = []
     # Automatic rescans of the default branch: "off", "daily" or "weekly".
     scan_schedule: str = "off"
+    # Automatic pull request checks: "off", "report", "critical", "high" or
+    # "medium" (the lowest new severity that fails the check).
+    pr_checks: str = "off"
 
 
 class UpdateRepoRequest(BaseModel):
@@ -124,6 +128,8 @@ class ScanJobOut(BaseModel):
     branch: str | None
     created_at: str
     finished_at: str | None
+    # Set when a pull request started the scan (PR checks).
+    pr_number: int | None = None
 
 
 def _latest_out(j) -> LatestScanOut:
@@ -151,6 +157,7 @@ def _repo_out(r, status: RepoStatus | None = None) -> RepoOut:
         scanning=bool(status and status.scanning),
         trend=status.trend if status else [],
         scan_schedule=r.scan_schedule or "off",
+        pr_checks=r.pr_checks or "off",
     )
 
 
@@ -246,6 +253,24 @@ async def set_workspace_repo_schedule(
     return _repo_out(repo)
 
 
+class PrChecksRequest(BaseModel):
+    mode: str = Field(pattern="^(off|report|critical|high|medium)$")
+
+
+@router.put("/{repo_id}/pr-checks", response_model=RepoOut)
+async def set_workspace_repo_pr_checks(
+    workspace_id: str, repo_id: str, body: PrChecksRequest, current_user: CurrentUser, db: DBDep,
+):
+    """
+    Scan every pull request automatically and post a "Vemirix" check on it.
+    Needs the Vemirix GitHub App installed on the repository and write access
+    to it on GitHub. `mode` is the lowest severity of a NEW finding that fails
+    the check; "report" never fails.
+    """
+    repo = await set_pr_checks(db, workspace_id, repo_id, body.mode, current_user.id)
+    return _repo_out(repo)
+
+
 @router.patch("/{repo_id}", response_model=RepoOut)
 async def update_workspace_repo(
     workspace_id: str, repo_id: str, body: UpdateRepoRequest,
@@ -337,7 +362,7 @@ async def get_repo_scan_history(
             findings_count=j.findings_count, critical_count=j.critical_count,
             high_count=j.high_count, medium_count=j.medium_count,
             low_count=j.low_count, commit_hash=j.commit_hash, branch=j.branch,
-            created_at=j.created_at.isoformat(),
+            created_at=j.created_at.isoformat(), pr_number=j.pr_number,
             finished_at=j.finished_at.isoformat() if j.finished_at else None,
         )
         for j in jobs
