@@ -87,9 +87,8 @@ knowing because anything written against the old doc is wrong:
 
 Two of these are worth fixing in the API rather than absorbing in the client:
 
-- [ ] **`RepoOut` has no last-scan information**, so the dashboard issues one
-  scan-history request per repository to render a list. A `last_scan` embed on
-  `RepoOut` would remove the N+1.
+- [x] **`RepoOut` has no last-scan information** (09.12.2026): `GET /repos`
+  now embeds `latest_scan`, `scanning` and a `trend`, so lists make one request.
 - [ ] **Two different `ScanJobOut` classes** exist under the same name, in
   `scans.py` and `repos.py`. Renaming the reduced one `ScanJobSummaryOut` would
   stop it reading as an accident.
@@ -127,11 +126,13 @@ Small, high-leverage improvements on the existing base.
 - [ ] **Activate the AI layer in prod** — provider keys + prompt tuning; cache explanations by fingerprint.
 - [ ] **Report delivery** — finish S3/R2 wiring; signed, expiring download links.
 - [ ] **Security hardening** (from `SECURITY.md`): ~~encrypt GitHub tokens at rest~~ (done 21.09.2026 — Fernet keyring, `app/core/crypto.py`; KMS-backed envelope encryption remains the upgrade path), ~~JWT revocation list on logout~~ (done 28.10.2026), per-endpoint rate limiting (failed sign-ins done 28.10.2026).
-- [ ] **Finding lifecycle** — suppressions, "won't fix", and a per-repo baseline so rescans only surface *new* issues. The `Finding` model already has `suppressed` / `suppressed_reason` columns that `FindingOut` does not return; the UI already renders a Suppress control, disabled, waiting on this.
+- [x] **Finding lifecycle** — dismissals (false positive / accepted risk) kept per repository and applied to every later scan; scan comparison shows only *new* and *fixed*; and (21.12.2026) **assignment and status**: a finding can be assigned to a workspace member and moved open → in progress → fixed, carried across scans, and reopened if a later default-branch scan still finds it.
 - [x] **Secrets + dependencies for 8 language ecosystems** (22.09.2026) — npm, Go,
       RubyGems, Maven, Cargo, NuGet, Packagist alongside PyPI, with per-language
       corpus cases. See `docs/scanning.md`.
-- [ ] **Static analysis beyond Python.** The obvious engine is closed off: Semgrep's
+- [x] **Static analysis beyond Python** (13.10.2026, extended since): our own rule set
+      for JS/TS, Go, Java, Ruby, PHP and C# in `app/scanners/polyglot/`, each with
+      eval cases. Original note: the obvious engine is closed off: Semgrep's
       registry rules are licensed so that vendors cannot use them in competing SaaS
       products, and Opengrep forks the engine but not the rules. So this is either
       per-language analysers behind one normaliser (`gosec`, `find-sec-bugs`, ESLint
@@ -139,7 +140,7 @@ Small, high-leverage improvements on the existing base.
       is slower and the better asset: the engine is a commodity, the rules are the
       product. Either way each language needs its own eval corpus first.
 - [ ] **More scanners** — IaC/Dockerfile checks, `.env`/config misconfig, license flags.
-- [ ] **Quality harness** — benchmark repos with labeled findings; track precision/recall and false-positive rate release over release.
+- [x] **Quality harness** — `evals/`: labelled cases scored for precision/recall on every CI run, with a baseline that only moves with a stated reason.
 - [x] **Scan modes** (14.10.2026) — `quick` (secrets + deps, seconds),
       `standard` (every scanner, no AI, the default) and `deep` (standard + the
       AI agent). The plan caps how much a scan uses; the mode picks what runs.
@@ -159,7 +160,7 @@ Move from "scan on demand" to "always watching."
 - [x] **Trends**: workspace risk over time, per-repo sparkline, scan comparison (new / fixed).
 - [ ] **Scan on push** to the default branch (the App already receives the events).
 - [ ] **Notifications**: email and a weekly digest.
-- [ ] **Mean-time-to-remediation** from the new/fixed history.
+- [ ] **Mean-time-to-remediation** from the new/fixed history and finding status.
 
 ---
 
@@ -233,7 +234,7 @@ the authority to permit an action.
 
 ## Phase v5 — Platform & Enterprise
 
-- **Multi-language** — expand scanners beyond Python (JS/TS, Go, Java, …).
+- ~~**Multi-language**~~ — done in Phase v1.x (seven languages for static analysis, eight dependency ecosystems).
 - **Enterprise** — SSO/SAML, fine-grained RBAC, audit exports, self-host/on-prem, SOC 2.
 - **Billing & plans**; usage metering (already recorded per scan) drives quotas.
 - **Agent skill marketplace** — pluggable tools/rules; bring-your-own-model.

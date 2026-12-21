@@ -18,7 +18,7 @@ from app.core.logging import get_logger
 from app.core.modes import DEFAULT_MODE, MODES, unavailable_reason
 from app.core.plans import get_budget
 from app.models.scan_job import ScanStatus
-from app.services import fix_service, suppression_service
+from app.services import fix_service, suppression_service, tracking_service
 from app.services.scan_service import (
     cancel_scan,
     compare_scan,
@@ -113,6 +113,11 @@ class ScanJobOut(BaseModel):
     fix_plan: FixPlanOut | None = None
 
 
+class FindingAssigneeOut(BaseModel):
+    id: str
+    name: str
+
+
 class FindingOut(BaseModel):
     id: str
     category: str
@@ -144,6 +149,12 @@ class FindingOut(BaseModel):
     # Where the finding sits on the scan's architecture map: a component id
     # (contains ':') or a service id. Null when it has no place on the map.
     arch_node_id: str | None = None
+    # Team workflow, kept for the repository across scans: "open",
+    # "in_progress" or "fixed", and who owns it (a workspace member, or null).
+    # status_reopened: marked fixed, but a later scan still found it.
+    status: str = "open"
+    assignee: FindingAssigneeOut | None = None
+    status_reopened: bool = False
 
 
 def _stored(model: type[BaseModel], raw: str | None, job_id: str) -> BaseModel | None:
@@ -158,8 +169,12 @@ def _stored(model: type[BaseModel], raw: str | None, job_id: str) -> BaseModel |
         return None
 
 
-def _finding_out(f) -> FindingOut:
+def _finding_out(f, t: tracking_service.Tracking | None = None) -> FindingOut:
+    t = t or tracking_service.Tracking()
     return FindingOut(
+        status=t.status, status_reopened=t.reopened,
+        assignee=FindingAssigneeOut(id=t.assignee_id, name=t.assignee_name or "")
+        if t.assignee_id else None,
         id=f.id, category=f.category, severity=f.severity, confidence=f.confidence,
         title=f.title, description=f.description, file_path=f.file_path,
         line_start=f.line_start, line_end=f.line_end, evidence=f.evidence,
@@ -235,7 +250,16 @@ async def get_findings(
     dismissals can always be reviewed.
     """
     findings = await list_findings(db, scan_id, current_user.id, include_suppressed=include_suppressed)
-    return [_finding_out(f) for f in findings]
+    return await _findings_out(db, scan_id, current_user.id, findings)
+
+
+async def _findings_out(db, scan_id: str, user_id: str, findings: list) -> list[FindingOut]:
+    """Findings of one scan, with their status and assignee."""
+    if not findings:
+        return []
+    job = await get_scan_job(db, scan_id, user_id)
+    views = await tracking_service.tracking_for(db, job.repo_id, job.repo.workspace_id, findings)
+    return [_finding_out(f, views[f.id]) for f in findings]
 
 
 class DismissRequest(BaseModel):
@@ -263,14 +287,40 @@ async def dismiss_finding(
     job, finding = await suppression_service.suppress(
         db, scan_id, finding_id, current_user, body.kind, body.reason,
     )
-    return FindingChangeOut(finding=_finding_out(finding), scan=_job_out(job))
+    [out] = await _findings_out(db, scan_id, current_user.id, [finding])
+    return FindingChangeOut(finding=out, scan=_job_out(job))
 
 
 @router.delete("/{scan_id}/findings/{finding_id}/dismiss", response_model=FindingChangeOut)
 async def restore_finding(scan_id: str, finding_id: str, current_user: CurrentUser, db: DBDep):
     """Count a dismissed finding again, including one the AI triage agent dismissed."""
     job, finding = await suppression_service.restore(db, scan_id, finding_id, current_user)
-    return FindingChangeOut(finding=_finding_out(finding), scan=_job_out(job))
+    [out] = await _findings_out(db, scan_id, current_user.id, [finding])
+    return FindingChangeOut(finding=out, scan=_job_out(job))
+
+
+class TrackingRequest(BaseModel):
+    """Leave a field out to keep it. `assignee_id: null` unassigns."""
+
+    status: str | None = Field(default=None, pattern="^(open|in_progress|fixed)$")
+    assignee_id: str | None = Field(default=None, max_length=36)
+
+
+@router.patch("/{scan_id}/findings/{finding_id}/tracking", response_model=FindingOut)
+async def update_finding_tracking(
+    scan_id: str, finding_id: str, body: TrackingRequest, current_user: CurrentUser, db: DBDep,
+):
+    """
+    Assign a finding to a workspace member, or move it to open, in progress or
+    fixed. Kept for the repository, so the same finding in later scans keeps
+    it. A finding marked fixed that a later scan of the default branch still
+    reports goes back to open, with `status_reopened` set.
+    """
+    assignee = body.assignee_id if "assignee_id" in body.model_fields_set else tracking_service.UNSET
+    job, finding, view = await tracking_service.update(
+        db, scan_id, finding_id, current_user, status=body.status, assignee_id=assignee,
+    )
+    return _finding_out(finding, view)
 
 
 class FixAttemptOut(BaseModel):
@@ -349,8 +399,9 @@ async def compare_with_earlier_scan(
     return ScanComparisonOut(
         scan=_job_out(c.job),
         baseline=_job_out(c.baseline) if c.baseline else None,
-        new=[_finding_out(f) for f in c.new],
-        fixed=[_finding_out(f) for f in c.fixed],
+        new=await _findings_out(db, c.job.id, current_user.id, c.new),
+        # Same repository, so the scan id only picks the repository.
+        fixed=await _findings_out(db, c.job.id, current_user.id, c.fixed),
         unchanged=c.unchanged,
         score_delta=delta,
     )
