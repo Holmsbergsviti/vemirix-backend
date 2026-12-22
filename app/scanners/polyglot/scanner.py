@@ -15,7 +15,7 @@ from pathlib import Path
 from app.scanners.base import RawFinding, ScannerBase
 from app.scanners.polyglot import redirects, spring, structure
 from app.scanners.polyglot.context import FileContext, is_comment, parameterised_template_lines
-from app.scanners.polyglot.flow import SourceFile, analyse, parse
+from app.scanners.polyglot.flow import SourceFile, _balanced, _split_args, analyse, parse
 from app.scanners.polyglot.rules import RULES, Rule
 from app.scanners.python.secrets import _TEST_FILENAME
 
@@ -62,6 +62,16 @@ _URL_CONSTANT = re.compile(
     r"""(?P<q>["'`])(?P<url>https?://[^"'`$/\s{}]+(?:/[^"'`$\s{}]*)?)(?P=q)"""
 )
 _FIXED_HOST_LITERAL = re.compile(r"""^[f$@]?["'`]https?://[^"'`$/\s{}#]+/""")
+
+
+def _first_argument(line: str, after: int) -> str | None:
+    """The first argument of the call whose `(` is at or just before `after`."""
+    open_at = line.rfind("(", 0, after)
+    if open_at < 0:
+        return None
+    close = _balanced(line, open_at)
+    args = _split_args(line[open_at + 1: close if close is not None else len(line)])
+    return args[0] if args else None
 
 
 def _url_constants(text: str) -> dict[str, str]:
@@ -280,6 +290,10 @@ class PolyglotSASTScanner(ScannerBase):
                 # A rule may name the argument that matters; then only that
                 # argument's provenance counts, not everything else on the line.
                 subject = match.group("arg") if "arg" in rule.pattern.groupindex else line
+                if rule.first_arg:
+                    # `ejs.render(PAGE, { name: req.query.name })` passes input as
+                    # data, which is the fix; only the template argument counts.
+                    subject = _first_argument(line, match.end()) or subject
                 tainted = ctx.tainted(subject, lineno)
                 if rule.when == "tainted" and not tainted:
                     continue
@@ -303,7 +317,7 @@ class PolyglotSASTScanner(ScannerBase):
                     continue  # prisma.$queryRaw`...${x}` binds x as a parameter
                 if rule.when == "spliced" and not ctx.dynamic(line, values_only=True, lineno=lineno):
                     continue
-                if rule.when == "dynamic" and not (tainted or ctx.dynamic(line)):
+                if rule.when == "dynamic" and not (tainted or ctx.dynamic(subject if rule.first_arg else line, lineno=lineno)):
                     continue
                 last = reported.get(rule.id)
                 if rule.when == "tainted" and last is not None and lineno - last <= _SAME_ISSUE_SPAN:

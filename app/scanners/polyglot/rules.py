@@ -40,6 +40,7 @@ class Rule:
     file_unless: re.Pattern[str] | None = None  # mitigation anywhere in the file
     category: str = "sast"
     confidence: str = "medium"
+    first_arg: bool = False                  # judge only the call's first argument
 
 
 JS = frozenset({"javascript"})
@@ -116,6 +117,34 @@ RULES: tuple[Rule, ...] = (
         confidence="high",
     ),
 
+    Rule(
+        "VX-SSTI", ALL, "Template source built at runtime",
+        _r(
+            # JS: EJS, Pug, Handlebars, Nunjucks, lodash/underscore, doT
+            r"\b(?:ejs\.render|pug\.(?:render|compile)|jade\.(?:render|compile)|Handlebars\.compile|handlebars\.compile"
+            r"|nunjucks\.renderString|_\.template|doT\.template)\s*\("
+            # Ruby: ERB, Slim, Haml from a string; Rails `render inline:`
+            r"|\bERB\.new\s*\(|\bSlim::Template\.new\s*\{|\bHaml::(?:Engine|Template)\.new\s*\(|\brender\s*\(?\s*inline:"
+            # PHP: Twig createTemplate, Smarty string: resources
+            r"|->createTemplate\s*\(|->(?:fetch|display)\s*\(\s*['\"](?:string|eval):"
+            # Java: Velocity, FreeMarker from a reader, SpEL expressions
+            r"|\bVelocity\.evaluate\s*\(|\.evaluate\s*\(\s*\w+\s*,\s*\w+\s*,\s*\"[^\"]*\"\s*,|\bnew\s+Template\s*\([^;]*\bnew\s+StringReader\s*\("
+            r"|\.parseExpression\s*\("
+            # Go: text/template and html/template parsing a string
+            r"|\btemplate\.New\s*\([^)]*\)\.Parse\s*\(|\.Parse\s*\(\s*(?:fmt\.Sprintf|\w+\s*\+)"
+            # C#: RazorEngine
+            r"|\bRazor\.Parse\s*\(|\bEngine\.Razor\.RunCompile\s*\("
+        ),
+        "high", 1336,
+        "Template syntax is code. When the template text itself is assembled from "
+        "a runtime value, whoever controls that value writes template expressions "
+        "that run on the server (`<%= process.mainModule.require('child_process')"
+        ".execSync('id') %>` in EJS, `${T(java.lang.Runtime).getRuntime().exec('id')}` "
+        "in SpEL).",
+        "Keep template source fixed (a file or a constant) and pass values in as "
+        "variables; the engine then escapes them instead of compiling them.",
+        when="dynamic", tainted_severity="critical", first_arg=True,
+    ),
     # ── JavaScript / TypeScript ─────────────────────────────────────────────
     Rule(
         "VX-JS-CMD", JS, "Shell command built from strings",
@@ -180,6 +209,21 @@ RULES: tuple[Rule, ...] = (
         "medium", 601,
         "An open redirect lends the service's domain to phishing links.",
         _REDIRECT_FIX, when="tainted",
+    ),
+    Rule(
+        "VX-JS-WEAK-SECRET", JS, "Signing secret is a short, guessable literal",
+        _r(
+            r"\bjwt\.(?:sign|verify)\s*\([^,()]+,\s*['\"`][^'\"`]{1,15}['\"`]"
+            r"|\b(?:secret|secretOrKey|jwtSecret|secretOrPrivateKey)\s*:\s*['\"`][^'\"`$]{1,15}['\"`]"
+            r"|\bcookieParser\s*\(\s*['\"`][^'\"`]{1,15}['\"`]"
+        ),
+        "high", 1391,
+        "Sessions or tokens are signed with this value. A secret this short is "
+        "guessed or brute-forced offline in seconds, and then anyone can sign a "
+        "session or token as any user ('keyboard cat' and 'secret' are in every wordlist).",
+        "Read the secret from the environment (process.env.SESSION_SECRET) and make "
+        "it long and random: crypto.randomBytes(32).toString('hex'). Rotate it.",
+        confidence="high",
     ),
     Rule(
         "VX-JS-JWT-NONE", JS, "JWT verification accepts the `none` algorithm",

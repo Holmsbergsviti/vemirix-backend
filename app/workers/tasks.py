@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -32,7 +31,7 @@ from app.models.repo import Repo
 from app.models.scan_architecture import ScanArchitecture
 from app.models.scan_job import ScanJob, ScanStatus
 from app.scanners.architecture import ArchitectureScanner, pin_index
-from app.scanners.base import IgnoreRules
+from app.scanners.base import IgnoreRules, tool_env
 from app.scanners.history import GitHistorySecretsScanner
 from app.scanners.normalize import CanonicalFinding, normalize
 from app.scanners.python.deps import DepsScanner
@@ -122,7 +121,8 @@ def _git_env(token: str | None) -> dict[str, str]:
     neither the argv nor the cloned repository's .git/config, and is scoped to
     https://github.com/ so a redirect elsewhere does not carry it.
     """
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    # Never the worker's full environment: see `tool_env`.
+    env = tool_env(GIT_TERMINAL_PROMPT="0")
     if token:
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         env.update({

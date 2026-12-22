@@ -22,7 +22,6 @@ run fails, the scanner returns nothing and the scan goes on without a map.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -32,7 +31,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.scanners.base import RawFinding, ScannerBase
+from app.scanners.base import RawFinding, ScannerBase, tool_env
 
 logger = get_logger(__name__)
 
@@ -75,7 +74,7 @@ def archlens_available() -> bool:
 
 def _subprocess_env() -> dict[str, str]:
     """A minimal environment: ArchLens needs no credentials, so it gets none."""
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TZ") if k in os.environ}
+    env = tool_env()
     env["NODE_OPTIONS"] = f"--max-old-space-size={settings.archlens_max_memory_mb}"
     env["NO_COLOR"] = "1"
     return env

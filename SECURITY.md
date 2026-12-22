@@ -42,10 +42,19 @@ You will get an acknowledgement, and a fix or mitigation timeline.
 - Repositories are cloned shallowly (`git clone --depth=1`) into a unique temp
   directory under `CLONE_BASE_DIR`, and the directory is removed in a `finally`
   block whether the scan succeeds or fails (`app/workers/tasks.py`).
-- Scanning is read-only static analysis (secrets, dependencies, Bandit SAST).
-  There is **no** destructive or exploitative testing — a v1 non-negotiable.
-- The GitHub token is used only to build an authenticated HTTPS clone URL and is
-  not written to scan artifacts or logs.
+- Scanning is static analysis (secrets, git history, dependencies, SAST,
+  architecture). Nothing from the checkout is executed: no install, build or test.
+- The GitHub token is never put in a clone URL or the clone's `.git/config`: it
+  reaches git as an HTTP header through `GIT_CONFIG_*` variables scoped to
+  github.com, and any error text is redacted before it is stored.
+- Every tool that reads repository content (git, Bandit, the ArchLens Node
+  parser) runs with `tool_env()` (`app/scanners/base.py`): PATH, locale and proxy
+  settings only. The worker's database URL, encryption keys and AI provider keys
+  are not in their environment, so a parser bug triggered by a hostile
+  repository cannot read them from there.
+- **Not isolated per scan.** Scans from different workspaces run in the same
+  worker container, in separate temp directories. A container or microVM per
+  scan is the next step; self-hosting avoids the shared worker entirely.
 
 ## Report storage
 
@@ -59,7 +68,8 @@ You will get an acknowledgement, and a fix or mitigation timeline.
 - `APP_SECRET_KEY` must be a long random value in production (`make secret`
   generates one). The default placeholder is only for local development.
 - CORS origins are configured explicitly via `CORS_ORIGINS`.
-- API docs (`/docs`, `/redoc`) are disabled when `APP_ENV=production`.
+- API docs (`/docs`, `/redoc`) and the schema (`/openapi.json`) are not served
+  when `APP_ENV=production`.
 
 ## Outbound requests to customer-supplied hosts
 
@@ -108,8 +118,8 @@ from outside.
   id; `/auth/logout` revokes that session and `/auth/logout-all` revokes every
   session of the account (`app/services/session_service.py`). Each OAuth
   `state` is accepted once.
-- **Dependency scanning depends on the OSV API.** If OSV is unreachable the
-  dependency scanner returns no findings (fails open) rather than blocking the
-  scan; secrets and SAST are unaffected.
+- **Dependency scanning depends on the OSV API.** If OSV is unreachable for some
+  packages the scan does not block; it adds an info finding naming the packages
+  that were not checked, so a short report is not read as a clean one.
 - Rate limiting is limited to failed password sign-ins (per email, per API
   process) and the one-active-scan-per-repo guard.

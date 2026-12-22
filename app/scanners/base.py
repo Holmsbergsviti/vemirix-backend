@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -250,3 +251,22 @@ class ScannerBase(ABC):
     def _is_ignored(self, abs_path: str | Path) -> bool:
         """True when the repository's ignore rules exclude this path."""
         return self.ignore.matches(self._relative(abs_path))
+
+
+# Variables a tool that reads a customer's repository may see. The worker's own
+# environment holds the database URL, the encryption keys and the AI provider
+# keys; git, Bandit and Node parse attacker-controlled files, so a parser bug
+# must not hand those over. Proxy and CA settings stay so outbound fetches
+# (git clone) still work behind a corporate proxy.
+_TOOL_ENV_KEYS = (
+    "PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO",
+)
+
+
+def tool_env(**extra: str) -> dict[str, str]:
+    """A minimal environment for a subprocess that reads repository content."""
+    env = {k: os.environ[k] for k in _TOOL_ENV_KEYS if k in os.environ}
+    env.update(extra)
+    return env

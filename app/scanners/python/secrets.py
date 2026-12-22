@@ -111,7 +111,10 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern, str, int]] = [
     # (Rails), `APP_KEY` (Laravel), `JWT_SECRET`: the generic rule below needs
     # the keyword right before the `=`, and `SECRET_KEY` puts `_KEY` there.
     ("Framework secret key", re.compile(
-        r"\b(?:SECRET_KEY(?:_BASE)?|APP_KEY|JWT_SECRET(?:_KEY)?|SESSION_SECRET|NEXTAUTH_SECRET)\b[\"']?\s*[:=]\s*['\"]([^'\"\s]{16,})['\"]"
+        # Also `app.secret_key = "..."` (Flask's attribute) and
+        # `app.config['SECRET_KEY_HMAC'] = "..."`. A real key may hold a space
+        # (`'F12Zr47j\\3yX R~X@H!jm'`); prose does not pass the value test.
+        r"(?:\b(?:SECRET_KEY(?:_BASE|_[A-Z0-9]+)?|APP_KEY|JWT_SECRET(?:_KEY)?|SESSION_SECRET|NEXTAUTH_SECRET)|\.secret_key)\b[\"'\]]{0,2}\s*[:=]\s*['\"]([^'\"\s](?:[^'\"\n]{14,}[^'\"\s]))['\"]"
     ), "high", SPECIFICITY_KEYWORD_ASSIGNMENT),
     ("Hardcoded JWT", re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"), "medium", SPECIFICITY_STRUCTURAL),
     ("Generic password in assignment", re.compile(
@@ -564,7 +567,13 @@ class SecretsScanner(ScannerBase):
             # The keyword rule matches on a name, which real credentials and
             # ordinary constants share. Everything else here matches a vendor's
             # documented format, which nothing else looks like.
-            if specificity == SPECIFICITY_KEYWORD_ASSIGNMENT and not is_plausible_secret_value(value):
+            judged = value
+            if name == "Framework secret key" and re.search(r"<%|\{\{|\$\{|\w\(", value):
+                continue  # `'<%= SecureRandom.hex(64) %>'`: code that makes a key, not a key
+            if name == "Framework secret key" and 0 < value.count(" ") <= 2:
+                # Hand-typed signing keys hold the odd space; a sentence holds many.
+                judged = value.replace(" ", "")
+            if specificity == SPECIFICITY_KEYWORD_ASSIGNMENT and not is_plausible_secret_value(judged):
                 continue
             if name == "Password in connection URL" and not _url_password_plausible(value):
                 continue

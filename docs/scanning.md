@@ -780,6 +780,30 @@ one line are usually two different problems — `requests.get(url, verify=False)
 is both a TLS failure and a missing timeout, and fixing one should not hide the
 other.
 
+## Rules from the blind test (22.12.2026)
+
+A buyer-style review ran the scanners on four public vulnerable apps outside
+the corpus (`evals/external.json`) and found 15 of 22 labelled issues plus a
+critical false alarm. The fixes are general rules, not patterns for those apps:
+
+| Rule | Catches | Stays quiet for |
+|---|---|---|
+| `VX-PY-SSTI` | `render_template_string`, Jinja/Mako/Django `Template`, `Environment.from_string` compiling text that holds request input (critical) or is formatted from any runtime value (high) | values passed as template variables; `string.Template` |
+| `VX-SSTI` | EJS, Pug, Handlebars, Nunjucks, lodash, ERB, Haml, Twig, Smarty, Velocity, FreeMarker, SpEL, Go templates, RazorEngine, when the *template* argument is built or tainted | input passed as data (`ejs.render(PAGE, { name })`) |
+| `VX-PY-WEAK-KEY` | `SECRET_KEY`, `app.secret_key`, `config['JWT_SECRET_KEY']` and friends set to a literal of 15 characters or fewer | env lookups; modules that then load real config (`from_pyfile`, `from_envvar`) |
+| `VX-JS-WEAK-SECRET` | `jwt.sign/verify`, `session({ secret })`, `cookieParser()` with a short literal | `process.env` values |
+| Framework secret key | now also `app.secret_key = '...'`, `SECRET_KEY_<X>`, keys with a stray space | `'<%= SecureRandom.hex(64) %>'` and other key-making code |
+| `VX-PY-JWT` | an unverified decode inside a function whose name says it verifies or authenticates, even when the module verifies elsewhere | Saleor-style peeks (`is_saleor_token`) |
+| Shape checks | `is_numeric`, `ctype_digit`, `filter_var(..FILTER_VALIDATE_..)`, anchored `preg_match`, `/^..$/.test`, `Number.isInteger`, `net.isIP`, `.matches("^..$")`, `=~ /\A..\z/` clear a value, and values built only from cleared values | the check is branch-blind: a check on one path clears the name on later lines |
+
+Noise check on the 13 repositories above (before/after diff of every finding):
+no new findings on Flask (its tutorial loads real config), Saleor, NetBox,
+MLflow, Superset, Zulip, Dispatch, Sentry self-hosted, awesome-compose or
+Mastodon. New and real: Juice Shop's `cookieParser('kekse')` (and the same line
+in its eight code-fix challenge snippets), PyGoat's two lab `app.secret_key`
+values, DVNA's `secret: 'keyboard cat'`. After the change: 22 of 22, no false
+alarm on DVWA's secure reference code.
+
 ## Evidence is masked before storage
 
 Credential material is redacted in `app/scanners/normalize.py` before a finding

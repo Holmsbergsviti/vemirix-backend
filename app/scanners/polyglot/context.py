@@ -137,6 +137,59 @@ _NO_PROPAGATION = re.compile(
 # is a lookup in a constant table, `ORDER BY ${SORTS[sort]}`: whatever the key,
 # the text comes from the table (or is `undefined`, which is a syntax error,
 # not an injection).
+# Checks that reduce a value to a fixed shape: digits, an IP address, a
+# fully anchored pattern. `if (is_numeric($octet[0]) && ...)` before
+# `shell_exec('ping ' . $target)` is the classic safe form of a command that
+# splices input, and treating it like raw input puts a false critical on code
+# that was written correctly. The check is matched wherever it appears (an
+# `if`, a guard clause, an assert): the scanner does not model branches, so
+# a check on one path clears the name on every later line.
+_ANCHORED = r"""(?:['"`]|/)\^[^'"`\n]*\$(?:['"`]|/)"""
+_VALIDATORS: dict[str, list[re.Pattern[str]]] = {
+    "php": [
+        re.compile(r"\b(?:is_numeric|is_int|is_float|ctype_digit|ctype_alnum|ctype_alpha|ctype_xdigit)\s*\(\s*(?P<arg>\$\w+)"),
+        re.compile(r"\bfilter_var\s*\(\s*(?P<arg>\$\w+)[^;]*FILTER_VALIDATE_"),
+        re.compile(r"""\bpreg_match\s*\(\s*(['"])([/#~])\^[^'"\n]*\$\2[a-zA-Z]*\1\s*,\s*(?P<arg>\$\w+)"""),
+        re.compile(r"\bin_array\s*\(\s*(?P<arg>\$\w+)\s*,[^;]*,\s*true\s*\)"),
+    ],
+    "javascript": [
+        re.compile(r"/\^[^/\n]*\$/[a-z]*\.test\(\s*(?P<arg>[A-Za-z_$][\w$]*)\s*\)"),
+        re.compile(r"\b(?:Number\.isInteger|Number\.isSafeInteger|net\.isIP|net\.isIPv4|net\.isIPv6|isUUID)\(\s*(?P<arg>[A-Za-z_$][\w$]*)\s*\)"),
+        re.compile(r"\bvalidator\.is(?:IP|Int|Numeric|UUID|Alphanumeric|Email|Hexadecimal)\(\s*(?P<arg>[A-Za-z_$][\w$]*)"),
+    ],
+    "java": [
+        re.compile(r"\b(?P<arg>[a-z_]\w*)\.matches\(\s*\"\^?[^\"\n]*\$?\"\s*\)"),
+        re.compile(r"\bPattern\.matches\(\s*\"[^\"\n]*\"\s*,\s*(?P<arg>[a-z_]\w*)\s*\)"),
+        re.compile(r"\bInetAddresses\.isInetAddress\(\s*(?P<arg>[a-z_]\w*)\s*\)"),
+    ],
+    "ruby": [
+        re.compile(r"\b(?P<arg>[a-z_]\w*)\s*=~\s*/\\A[^/\n]*\\z/"),
+        re.compile(r"\b(?P<arg>[a-z_]\w*)\.match\?\(\s*/\\A[^/\n]*\\z/"),
+    ],
+    "go": [
+        re.compile(r"\.MatchString\(\s*(?P<arg>[a-z_]\w*)\s*\)"),
+        re.compile(r"\bnet\.ParseIP\(\s*(?P<arg>[a-z_]\w*)\s*\)\s*[!=]=\s*nil"),
+    ],
+    "csharp": [
+        re.compile(r"\bRegex\.IsMatch\(\s*(?P<arg>[a-z_]\w*)\s*,\s*@?\"\^[^\"\n]*\$\""),
+        re.compile(r"\bIPAddress\.TryParse\(\s*(?P<arg>[a-z_]\w*)\s*,"),
+    ],
+}
+
+
+def _validated_names(line: str, language: str) -> set[str]:
+    out: set[str] = set()
+    for pattern in _VALIDATORS.get(language, ()):
+        out.update(m.group("arg") for m in pattern.finditer(line))
+    return out
+
+
+def _base_name(expr: str) -> str:
+    """`$octet[0]` -> `$octet`; `user.id` stays as is (a property is not the name)."""
+    m = re.match(r"\s*(\$?[A-Za-z_][\w$]*)\s*(?:\[[^\]]*\]\s*)*$", expr)
+    return m.group(1) if m else expr.strip()
+
+
 _CONSTANT_EXPR = re.compile(
     r"^(?:(?:this|self|static|Self)\s*(?:\.|::|->))?[A-Z][A-Z0-9_]*$|^\d+$"
     r"|^[A-Z][A-Z0-9_]*\[[^\[\]]+\]$"
@@ -281,6 +334,8 @@ class FileContext:
         # where each of those names got its input from (None: this file).
         self._before: list[re.Pattern[str] | None] = []
         self._origins_before: list[dict[str, str | None]] = []
+        # Per line: names that passed a shape check (see _VALIDATORS) above it.
+        self._validated_before: list[frozenset[str]] = []
         # name -> [(line, right-hand side)], in file order.
         self._assignments: dict[str, list[tuple[int, str]]] = {}
         self._collect(lines, sorted(seeds or [], key=lambda s: s.start))
@@ -305,7 +360,9 @@ class FileContext:
         origins: dict[str, str | None] = {}
         pending = list(seeds)
 
+        validated: set[str] = set()
         for lineno, line in enumerate(lines, start=1):
+            self._validated_before.append(frozenset(validated))
             changed = False
             for name in [n for n, (end, _) in scoped.items() if end < lineno]:
                 del scoped[name]
@@ -323,6 +380,14 @@ class FileContext:
             if is_comment(line, self.language):
                 continue
             changed = False
+            checked = _validated_names(line, self.language)
+            if checked:
+                validated |= checked
+                for name in checked:
+                    if name in names or name in scoped:
+                        names.pop(name, None)
+                        scoped.pop(name, None)
+                        changed = True
             if bound:
                 for name in bound.findall(line):
                     if name not in names:
@@ -339,7 +404,12 @@ class FileContext:
                     and not _SANITIZER.search(rhs)
                 )
                 via = self._name_of(hit) if hit and not self._is_source(rhs) else None
+                from_checked = not self._is_source(rhs) and self._only_checked(rhs, validated)
                 for name in _names(m.group("lhs"), self.language):
+                    if from_checked:
+                        validated.add(name)
+                    else:
+                        validated.discard(name)
                     if tainted and via in scoped:
                         # Derived from a seeded parameter: same scope as it.
                         if name not in names and scoped.get(name) != scoped[via]:
@@ -356,6 +426,21 @@ class FileContext:
                         changed = True
             if changed:
                 pattern, origins = self._snapshot(names, scoped)
+
+    def _only_checked(self, rhs: str, validated: set[str]) -> bool:
+        """Every variable on the right-hand side passed a shape check."""
+        if not validated:
+            return False
+        if self.language == "php":
+            used = set(re.findall(r"\$\w+", rhs))
+            return bool(used) and used <= validated
+        return rhs.strip().rstrip(";").strip() in validated
+
+    def checked(self, expr: str, lineno: int) -> bool:
+        """`expr` is a name that passed a shape check above `lineno`."""
+        if not 0 < lineno <= len(self._validated_before):
+            return False
+        return _base_name(expr) in self._validated_before[lineno - 1]
 
     def _snapshot(
         self, names: dict[str, str | None], scoped: dict[str, tuple[int, str]]
@@ -471,6 +556,8 @@ class FileContext:
             return True
         for start, end, expr in self._splices(line):
             if _CONSTANT_EXPR.match(expr):
+                continue
+            if lineno is not None and self.checked(expr, lineno):
                 continue
             if values_only and _identifier_position(line, start, end):
                 continue

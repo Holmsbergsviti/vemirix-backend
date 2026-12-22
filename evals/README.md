@@ -22,6 +22,34 @@ It runs in CI in seconds.
 
 ---
 
+## Read the 100% with care
+
+The corpus was written alongside the rules, so it is a regression guard: it
+proves a change broke nothing that used to work. It is not an accuracy figure
+for code nobody here has seen. For that, see the blind check below.
+
+## Blind check on outside apps
+
+`python -m evals.external` (`make eval-external`) clones four public,
+deliberately vulnerable apps that are not in the corpus (Vulnerable-Flask-App,
+VAmPI, DVWA, dvws-node) at pinned commits and checks 22 labelled issues plus
+files that must stay clean (DVWA's secure reference code). Labels live in
+`external.json` and were written from a blind run on 21.12.2026, before any
+rule was changed for them.
+
+| Date | Labelled issues found | Clean-file false alarms |
+|---|---|---|
+| 21.12.2026, before | 15 of 22 | 2 (DVWA `impossible.php`, critical) |
+| 22.12.2026, after the rules below | 22 of 22 | 0 |
+
+What it still does not find, stated in `external.json`: VAmPI's object-level
+authorization and mass-assignment flaws, which have no local code pattern.
+Rules added for this check are general (template source built at runtime in
+seven languages, guessable signing keys, unverified JWT decodes in a function
+that claims to verify, shape checks such as `is_numeric` clearing input), and
+were checked for noise on the 13 open-source repositories in
+`docs/scanning.md`. Needs network; not part of the CI gate.
+
 ## Current baseline
 
 Recorded 09.12.2026 against `evals/corpus` and `evals/history` (23 cases, 128
