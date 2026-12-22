@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from app.scanners.base import RawFinding, ScannerBase
-from app.scanners.polyglot import redirects, spring, structure
+from app.scanners.polyglot import authn, jsp, redirects, spring, structure
 from app.scanners.polyglot.context import FileContext, is_comment, parameterised_template_lines
 from app.scanners.polyglot.flow import SourceFile, _balanced, _split_args, analyse, parse
 from app.scanners.polyglot.rules import RULES, Rule
@@ -23,7 +23,7 @@ _EXTENSIONS: dict[str, str] = {
     ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
     ".ts": "javascript", ".tsx": "javascript", ".mts": "javascript", ".cts": "javascript",
     ".go": "go",
-    ".java": "java",
+    ".java": "java", ".jsp": "java", ".jspf": "java",
     ".rb": "ruby", ".rake": "ruby", ".erb": "ruby",
     ".php": "php",
     ".cs": "csharp", ".cshtml": "csharp", ".razor": "csharp",
@@ -133,6 +133,21 @@ _ECHOES_XML = re.compile(r"\.getTextContent\s*\(|\.getNodeValue\s*\(|\.getElemen
 _RESPONDS = re.compile(r"@RestController\b|@ResponseBody\b|\bHttpServletResponse\b")
 
 
+_SPLICED_NAME = re.compile(r"\+\s*([A-Za-z_$][\w$]*)\b(?!\s*[.(\[])|\$\{\s*([A-Za-z_$][\w$]*)\s*\}")
+_NUMBER_CAST = re.compile(r"^\s*(?:Number|parseInt|parseFloat|Math\.\w+)\s*\(|^\s*\d+\s*;?\s*$")
+
+
+def _only_numbers_spliced(text: str, lineno: int, ctx: FileContext) -> bool:
+    names = [a or b for a, b in _SPLICED_NAME.findall(text)]
+    if not names:
+        return False
+    for name in names:
+        assigned = ctx.assigned_from(name, lineno)
+        if not assigned or not _NUMBER_CAST.search(assigned[1]):
+            return False
+    return True
+
+
 def _xxe_echoed(findings: list[RawFinding], files: list[SourceFile]) -> list[RawFinding]:
     """
     XXE whose parsed text goes back in the response is a direct file read
@@ -193,6 +208,8 @@ class PolyglotSASTScanner(ScannerBase):
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
+            if path.suffix.lower() in jsp.EXTENSIONS:
+                text = jsp.as_java(text)
             files.append(parse(rel, language, text.splitlines()))
         # Request input crosses files through function calls: a handler reads
         # it, a service in another file uses it. analyse() works out which
@@ -233,6 +250,9 @@ class PolyglotSASTScanner(ScannerBase):
             *structure.template_xss(templates, files, contexts, make),
             *structure.redos(files, make),
             *spring.check(files, make),
+            *authn.weak_password_hash(files, make),
+            *authn.cookie_sessions(files, make),
+            *authn.permissive_cors(files, make),
         ]
 
     def _structural_finding(
@@ -270,7 +290,10 @@ class PolyglotSASTScanner(ScannerBase):
         # `function scandir($path)` defines a scandir; it does not call one.
         defined_at = {fn.line: fn.name for fn in src.defs}
         rules = _RULES_BY_LANGUAGE[language]
-        active = [r for r in rules if not (r.file_unless and r.file_unless.search(text))]
+        active = [
+            r for r in rules
+            if not (r.file_unless and r.file_unless.search(text)) and (r.paths is None or r.paths.search(rel))
+        ]
         url_constants = _url_constants(text)
         bound_sql = parameterised_template_lines(lines) if language == "javascript" else set()
 
@@ -317,6 +340,8 @@ class PolyglotSASTScanner(ScannerBase):
                     continue  # prisma.$queryRaw`...${x}` binds x as a parameter
                 if rule.when == "spliced" and not ctx.dynamic(line, values_only=True, lineno=lineno):
                     continue
+                if rule.id == "VX-JS-NOSQL-WHERE" and _only_numbers_spliced(line[match.start():], lineno, ctx):
+                    continue  # `'this.product == ' + Number(id)`: a number cannot rewrite the code
                 if rule.when == "dynamic" and not (tainted or ctx.dynamic(subject if rule.first_arg else line, lineno=lineno)):
                     continue
                 last = reported.get(rule.id)

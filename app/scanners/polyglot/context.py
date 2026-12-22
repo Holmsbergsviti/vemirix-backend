@@ -227,6 +227,7 @@ _LINE_COMMENT: dict[str, tuple[str, ...]] = {
     "csharp": ("//", "/*", "*", "///"),
     "ruby": ("#",),
     "php": ("//", "/*", "*", "#"),
+    "python": ("#",),
 }
 
 
@@ -298,6 +299,72 @@ class Seed:
     origin: str           # where the input comes from, for the finding
 
 
+# String literals with no interpolation, per language: their words are text,
+# never variable references. Interpolating forms (JS backticks, Ruby and PHP
+# double quotes, C# $"...") are matched too, so a quote inside one does not
+# start a literal, but they are kept as they are.
+_DQ = r'"(?:[^"\\\n]|\\.)*"'
+_SQ = r"'(?:[^'\\\n]|\\.)*'"
+_BT = r"`(?:[^`\\]|\\.)*`"
+_LITERALS: dict[str, tuple[re.Pattern[str], str]] = {
+    # (all literal forms, the opening characters of the ones that interpolate)
+    "java": (re.compile(f"{_DQ}|{_SQ}"), ""),
+    "go": (re.compile(f"{_DQ}|{_SQ}|`[^`]*`"), ""),
+    "csharp": (re.compile(f"\\$@?{_DQ}|@?{_DQ}|{_SQ}"), "$"),
+    "javascript": (re.compile(f"{_BT}|{_DQ}|{_SQ}"), "`"),
+    "ruby": (re.compile(f"{_DQ}|{_SQ}"), '"'),
+    "php": (re.compile(f"{_DQ}|{_SQ}"), '"'),
+}
+
+
+def _inert_literals_emptied(text: str, language: str) -> str:
+    entry = _LITERALS.get(language)
+    if entry is None or ('"' not in text and "'" not in text and "`" not in text):
+        return text
+    pattern, live = entry
+
+    def empty(m: re.Match[str]) -> str:
+        lit = m.group(0)
+        if live and lit[0] in live:
+            return lit
+        quote = lit[-1]
+        return lit[: len(lit) - len(lit.lstrip("@"))] + quote * 2
+
+    return pattern.sub(empty, text)
+
+
+_MAX_CONTINUATION = 8
+
+
+def _is_literal(rhs: str, language: str) -> bool:
+    """`"sqli"`, `0`, `nil`: a constant, with no variable in it."""
+    rest = _inert_literals_emptied(rhs, language)
+    rest = re.sub(r"\b(?:true|false|null|nil|None|True|False|undefined)\b", "", rest)
+    return not re.search(r"[A-Za-z_$]", rest.replace('""', "").replace("''", ""))
+
+
+def _indent(line: str) -> int:
+    return len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+
+
+def _continued(rhs: str, lines: list[str], lineno: int) -> str:
+    """
+    The whole right-hand side of an assignment that runs over several lines:
+    `q := fmt.Sprintf(`SELECT ...` on one line and `..., uid)` four lines down
+    is one value, and it carries `uid`.
+    """
+    depth = rhs.count("(") - rhs.count(")")
+    if depth <= 0:
+        return rhs
+    parts = [rhs]
+    for nxt in lines[lineno: lineno + _MAX_CONTINUATION]:
+        parts.append(nxt)
+        depth += nxt.count("(") - nxt.count(")")
+        if depth <= 0:
+            break
+    return "\n".join(parts)
+
+
 class FileContext:
     """
     Taint and interpolation facts for one source file.
@@ -356,6 +423,10 @@ class FileContext:
         # came from a seed and expire with the function body (name -> end line).
         names: dict[str, str | None] = {}
         scoped: dict[str, tuple[int, str]] = {}
+        # Indentation where each name took on input. A clean assignment written
+        # deeper than that sits in a branch (`if term == "sqli" { term = "x" }`)
+        # and does not clear the name for the code after the branch.
+        depth_of: dict[str, int] = {}
         pattern: re.Pattern[str] | None = None
         origins: dict[str, str | None] = {}
         pending = list(seeds)
@@ -369,9 +440,11 @@ class FileContext:
                 changed = True
             while pending and pending[0].start <= lineno:
                 seed = pending.pop(0)
+                body = next((x for x in lines[seed.start: seed.end] if x.strip()), "")
                 for name in seed.names:
                     if name not in names:
                         scoped[name] = (seed.end, seed.origin)
+                        depth_of[name] = _indent(body)
                         changed = True
             if changed:
                 pattern, origins = self._snapshot(names, scoped)
@@ -394,10 +467,10 @@ class FileContext:
                         names[name] = None
                         changed = True
             for m in assign.finditer(line):
-                rhs = m.group("rhs")
+                rhs = _continued(m.group("rhs"), lines, lineno)
                 for name in _names(m.group("lhs"), self.language):
                     self._assignments.setdefault(name, []).append((lineno, rhs))
-                hit = pattern.search(rhs) if pattern else None
+                hit = pattern.search(_inert_literals_emptied(rhs, self.language)) if pattern else None
                 tainted = (
                     bool(self._is_source(rhs) or hit)
                     and not _NO_PROPAGATION.search(rhs)
@@ -414,12 +487,20 @@ class FileContext:
                         # Derived from a seeded parameter: same scope as it.
                         if name not in names and scoped.get(name) != scoped[via]:
                             scoped[name] = scoped[via]
+                            depth_of.setdefault(name, _indent(line))
                             changed = True
                     elif tainted:
                         origin = origins.get(via) if via else self._source_origin(rhs)
                         if name not in names:
                             names[name] = origin
+                            depth_of[name] = _indent(line)
                             changed = True
+                    elif (
+                        (name in names or name in scoped)
+                        and _indent(line) > depth_of.get(name, 0)
+                        and _is_literal(rhs, self.language)
+                    ):
+                        continue  # a default written in one branch only
                     elif name in names or name in scoped:
                         names.pop(name, None)
                         scoped.pop(name, None)
@@ -484,11 +565,13 @@ class FileContext:
         """
         Drop assignment targets. `out, err := exec.Command("git", ...)` reuses a
         name that held request input earlier; being overwritten is not a use.
+        Words inside string literals that cannot interpolate are not uses either:
+        `out.print("Enter a payee.")` does not print the variable `payee`.
         """
         spans = [m.span("lhs") for m in _ASSIGNMENT[self.language].finditer(text)]
         for start, end in reversed(spans):
             text = text[:start] + " " + text[end:]
-        return text
+        return _inert_literals_emptied(text, self.language)
 
     def assigned_from(self, name: str, lineno: int) -> tuple[int, str] | None:
         """The last assignment to `name` above `lineno`: (line, right-hand side)."""

@@ -28,7 +28,6 @@ DEFAULT_IGNORES: tuple[str, ...] = (
     "node_modules/",
     ".venv/",
     "venv/",
-    "env/",
     ".tox/",
     ".nox/",
     ".mypy_cache/",
@@ -119,6 +118,16 @@ class RawFinding:
         return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
+def _virtualenvs(repo_path: Path) -> list[Path]:
+    """`env` directories, at the root or one level down, that hold a virtualenv."""
+    found = []
+    for pattern in ("env", "*/env"):
+        for d in repo_path.glob(pattern):
+            if (d / "pyvenv.cfg").is_file() or (d / "bin" / "activate").is_file():
+                found.append(d)
+    return found
+
+
 class IgnoreRules:
     """
     A small gitignore-style matcher.
@@ -160,6 +169,10 @@ class IgnoreRules:
     def for_repo(cls, repo_path: Path) -> IgnoreRules:
         """Load DEFAULT_IGNORES plus the repository's own .vemirixignore, if present."""
         patterns: list[str] = list(DEFAULT_IGNORES)
+        # A virtualenv is often called `env/`, but so is an Express app's
+        # `config/env/` holding its real settings (and secrets). Skip an `env`
+        # directory only when it is a virtualenv.
+        patterns.extend(f"/{d.relative_to(repo_path).as_posix()}/" for d in _virtualenvs(repo_path))
         ignore_file = repo_path / IGNORE_FILENAME
         try:
             if ignore_file.is_file():

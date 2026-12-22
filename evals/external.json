@@ -1,21 +1,61 @@
 {
-  "about": "Public, deliberately vulnerable apps that are NOT in evals/corpus and were never used to write rules before they were labelled (blind test, 21.12.2026). Run with: python -m evals.external. Needs network (git clone); not part of the CI gate.",
+  "about": "Public, deliberately vulnerable apps that are NOT in evals/corpus and were never used to write rules before they were labelled (round 1 blind test 21.12.2026: first 4 repos; round 2 blind test 22.12.2026: the rest, labelled from each app's docs and source before any scan). Run with: python -m evals.external. Needs network (git clone); not part of the CI gate.",
   "repos": [
     {
       "name": "Vulnerable-Flask-App",
       "url": "https://github.com/we45/Vulnerable-Flask-App",
       "commit": "b6a4f97afd466e83e1f60781494252dec1c37039",
       "issues": [
-        {"file": "app/app.py", "line": 26, "match": "VX-PY-WEAK-KEY"},
-        {"file": "app/app.py", "line": 27, "match": "VX-PY-WEAK-KEY"},
-        {"file": "app/app.py", "line": 28, "match": "Framework secret key"},
-        {"file": "app/app.py", "line": 97, "match": "VX-PY-JWT"},
-        {"file": "app/app.py", "line": 114, "match": "VX-PY-SSTI"},
-        {"file": "app/app.py", "line": 141, "match": "B324"},
-        {"file": "app/app.py", "line": 261, "match": "B608"},
-        {"file": "app/app.py", "line": 281, "match": "VX-PY-SSTI"},
-        {"file": "app/app.py", "line": 300, "match": "VX-PY-UPLOAD"},
-        {"file": "app/app.py", "line": 329, "match": "yaml_load"}
+        {
+          "file": "app/app.py",
+          "line": 26,
+          "match": "VX-PY-WEAK-KEY"
+        },
+        {
+          "file": "app/app.py",
+          "line": 27,
+          "match": "VX-PY-WEAK-KEY"
+        },
+        {
+          "file": "app/app.py",
+          "line": 28,
+          "match": "Framework secret key"
+        },
+        {
+          "file": "app/app.py",
+          "line": 97,
+          "match": "VX-PY-JWT"
+        },
+        {
+          "file": "app/app.py",
+          "line": 114,
+          "match": "VX-PY-SSTI"
+        },
+        {
+          "file": "app/app.py",
+          "line": 141,
+          "match": "B324"
+        },
+        {
+          "file": "app/app.py",
+          "line": 261,
+          "match": "B608"
+        },
+        {
+          "file": "app/app.py",
+          "line": 281,
+          "match": "VX-PY-SSTI"
+        },
+        {
+          "file": "app/app.py",
+          "line": 300,
+          "match": "VX-PY-UPLOAD"
+        },
+        {
+          "file": "app/app.py",
+          "line": 329,
+          "match": "yaml_load"
+        }
       ],
       "clean": []
     },
@@ -24,8 +64,16 @@
       "url": "https://github.com/erev0s/VAmPI",
       "commit": "9d79f9dc3cdab2ed27028d52586bf2368cff3aa6",
       "issues": [
-        {"file": "config.py", "line": 13, "match": "VX-PY-WEAK-KEY"},
-        {"file": "models/user_model.py", "line": 72, "match": "B608"}
+        {
+          "file": "config.py",
+          "line": 13,
+          "match": "VX-PY-WEAK-KEY"
+        },
+        {
+          "file": "models/user_model.py",
+          "line": 72,
+          "match": "B608"
+        }
       ],
       "not_covered": "Object-level authorization (any user reads any book) and mass assignment of `admin` on sign-up. These are API logic flaws with no local code pattern; static rules do not find them today.",
       "clean": []
@@ -35,14 +83,38 @@
       "url": "https://github.com/digininja/DVWA",
       "commit": "5c41a21910ff71d9aabfa356193c2fb9af035661",
       "issues": [
-        {"file": "vulnerabilities/exec/source/low.php", "line": 10, "match": "VX-PHP-CMD"},
-        {"file": "vulnerabilities/exec/source/medium.php", "line": 19, "match": "VX-PHP-CMD"},
-        {"file": "vulnerabilities/exec/source/high.php", "line": 26, "match": "VX-PHP-CMD"},
-        {"file": "vulnerabilities/sqli/source/low.php", "line": 10, "match": "SQL"},
-        {"file": "vulnerabilities/sqli/source/medium.php", "line": 11, "match": "SQL"}
+        {
+          "file": "vulnerabilities/exec/source/low.php",
+          "line": 10,
+          "match": "VX-PHP-CMD"
+        },
+        {
+          "file": "vulnerabilities/exec/source/medium.php",
+          "line": 19,
+          "match": "VX-PHP-CMD"
+        },
+        {
+          "file": "vulnerabilities/exec/source/high.php",
+          "line": 26,
+          "match": "VX-PHP-CMD"
+        },
+        {
+          "file": "vulnerabilities/sqli/source/low.php",
+          "line": 10,
+          "match": "SQL"
+        },
+        {
+          "file": "vulnerabilities/sqli/source/medium.php",
+          "line": 11,
+          "match": "SQL"
+        }
       ],
       "clean": [
-        {"file": "vulnerabilities/exec/source/impossible.php", "match": "VX-PHP-CMD", "why": "input checked as four numeric octets before use"}
+        {
+          "file": "vulnerabilities/exec/source/impossible.php",
+          "match": "VX-PHP-CMD",
+          "why": "input checked as four numeric octets before use"
+        }
       ]
     },
     {
@@ -50,11 +122,759 @@
       "url": "https://github.com/snoopysecurity/dvws-node",
       "commit": "4221c04f132960a0ccca4bf5aa5f3a9f53172778",
       "issues": [
-        {"file": "src/controllers/files.js", "line": 11, "match": "VX-JS-JWT-NONE"},
-        {"file": "src/controllers/files.js", "line": 93, "match": "VX-JS-PATH"},
-        {"file": "src/controllers/notes.js", "line": 69, "match": "VX-JS-CMD"},
-        {"file": "src/controllers/passphrase.js", "line": 44, "match": "SQL"},
-        {"file": "src/middleware/auth.js", "line": 13, "match": "VX-JS-SSRF"}
+        {
+          "file": "src/controllers/files.js",
+          "line": 11,
+          "match": "VX-JS-JWT-NONE"
+        },
+        {
+          "file": "src/controllers/files.js",
+          "line": 93,
+          "match": "VX-JS-PATH"
+        },
+        {
+          "file": "src/controllers/notes.js",
+          "line": 69,
+          "match": "VX-JS-CMD"
+        },
+        {
+          "file": "src/controllers/passphrase.js",
+          "line": 44,
+          "match": "SQL"
+        },
+        {
+          "file": "src/middleware/auth.js",
+          "line": 13,
+          "match": "VX-JS-SSRF"
+        }
+      ],
+      "clean": []
+    },
+    {
+      "name": "dvpwa",
+      "url": "https://github.com/anxolerd/dvpwa",
+      "commit": "4a8f4a43fafcc1b304f1b97d0f0a8dea755a7756",
+      "issues": [
+        {
+          "file": "sqli/dao/student.py",
+          "line": 43,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "sqli/app.py",
+          "line": 35,
+          "match": [
+            "XSS",
+            "CWE-79",
+            "autoescape"
+          ]
+        },
+        {
+          "file": "sqli/dao/user.py",
+          "line": 41,
+          "match": [
+            "MD5",
+            "weak hash",
+            "CWE-327",
+            "CWE-328",
+            "CWE-916",
+            "B324"
+          ]
+        }
+      ],
+      "not_covered": "CSRF middleware commented out (an absence, no line to point at).",
+      "clean": [
+        {
+          "file": "sqli/dao/course.py",
+          "match": [
+            "SQL",
+            "CWE-89"
+          ],
+          "why": "psycopg parameters, query text is constant"
+        },
+        {
+          "file": "sqli/dao/mark.py",
+          "match": [
+            "SQL",
+            "CWE-89"
+          ],
+          "why": "psycopg parameters"
+        }
+      ]
+    },
+    {
+      "name": "vulpy",
+      "url": "https://github.com/fportantier/vulpy",
+      "commit": "5249cc8b05a1c37f6b2f757b1cf16a509c327122",
+      "issues": [
+        {
+          "file": "bad/vulpy.py",
+          "line": 16,
+          "match": [
+            "VX-PY-WEAK-KEY",
+            "Framework secret key"
+          ]
+        },
+        {
+          "file": "bad/vulpy.py",
+          "line": 55,
+          "match": [
+            "B201",
+            "debug"
+          ]
+        },
+        {
+          "file": "bad/libuser.py",
+          "line": 12,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "bad/libuser.py",
+          "line": 25,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "bad/libuser.py",
+          "line": 53,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "bad/libsession.py",
+          "line": 20,
+          "match": [
+            "CWE-565",
+            "CWE-345",
+            "CWE-290",
+            "unsigned",
+            "forge"
+          ]
+        },
+        {
+          "file": "bad/libapi.py",
+          "line": 14,
+          "match": [
+            "B311",
+            "CWE-330",
+            "CWE-338",
+            "random"
+          ]
+        },
+        {
+          "file": "bad/templates/posts.view.html",
+          "line": 23,
+          "match": [
+            "XSS",
+            "CWE-79",
+            "autoescape"
+          ]
+        }
+      ],
+      "not_covered": "Plaintext passwords in the users table, and mod_api.py:62 letting the JSON body overwrite the authenticated username (mass assignment). Note: good/libuser.py:61 still formats the username into an INSERT, so the 'good' twin is not fully clean; its SQL finding is correct.",
+      "clean": [
+        {
+          "file": "good/libsession.py",
+          "match": [
+            "CWE-565",
+            "CWE-345",
+            "CWE-290",
+            "unsigned",
+            "forge"
+          ],
+          "why": "Fernet-encrypted, authenticated session cookie"
+        }
+      ]
+    },
+    {
+      "name": "govwa",
+      "url": "https://github.com/0c34/govwa",
+      "commit": "4058f79f31eeb4a36d8f1e64bba1f0c899646e6f",
+      "issues": [
+        {
+          "file": "vulnerability/sqli/function.go",
+          "line": 41,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "vulnerability/xss/xss.go",
+          "line": 59,
+          "match": [
+            "XSS",
+            "CWE-79",
+            "autoescape"
+          ]
+        },
+        {
+          "file": "vulnerability/xss/xss.go",
+          "line": 100,
+          "match": [
+            "XSS",
+            "CWE-79",
+            "autoescape"
+          ]
+        },
+        {
+          "file": "user/user.go",
+          "line": 160,
+          "match": [
+            "MD5",
+            "weak hash",
+            "CWE-327",
+            "CWE-328",
+            "CWE-916",
+            "B324"
+          ]
+        }
+      ],
+      "deps": [
+        {
+          "package": "github.com/gin-gonic/gin"
+        }
+      ],
+      "not_covered": "IDOR via the Uid cookie (idor.go) and client-side OTP check (csa.go).",
+      "clean": [
+        {
+          "file": "vulnerability/idor/function.go",
+          "match": [
+            "SQL",
+            "CWE-89"
+          ],
+          "why": "prepared statements"
+        }
+      ]
+    },
+    {
+      "name": "dvcsharp-api",
+      "url": "https://github.com/appsecco/dvcsharp-api",
+      "commit": "76c1de3c9d8d9c2e8ec0b50abe3b198a4330d7fc",
+      "issues": [
+        {
+          "file": "Models/User.cs",
+          "line": 17,
+          "match": [
+            "secret",
+            "key",
+            "CWE-798",
+            "CWE-1391"
+          ]
+        },
+        {
+          "file": "Models/User.cs",
+          "line": 73,
+          "match": [
+            "MD5",
+            "weak hash",
+            "CWE-327",
+            "CWE-328",
+            "CWE-916",
+            "B324"
+          ]
+        },
+        {
+          "file": "Controllers/PasswordResetsController.cs",
+          "line": 79,
+          "match": [
+            "MD5",
+            "weak hash",
+            "CWE-327",
+            "CWE-328",
+            "CWE-916",
+            "B324"
+          ]
+        },
+        {
+          "file": "Controllers/ProductsController.cs",
+          "line": 73,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "Controllers/UsersController.cs",
+          "line": 82,
+          "match": [
+            "SSRF",
+            "CWE-918"
+          ]
+        },
+        {
+          "file": "Controllers/ImportsController.cs",
+          "line": 43,
+          "match": [
+            "deserial",
+            "CWE-502",
+            "pickle",
+            "marshal",
+            "CWE-470",
+            "reflection"
+          ]
+        },
+        {
+          "file": "Controllers/AuthorizationsController.cs",
+          "line": 50,
+          "match": [
+            "CWE-565",
+            "CWE-345",
+            "CWE-290",
+            "unsigned",
+            "forge"
+          ]
+        },
+        {
+          "file": "Startup.cs",
+          "line": 40,
+          "match": [
+            "CORS",
+            "CWE-942",
+            "CWE-346"
+          ]
+        }
+      ],
+      "deps": [
+        {
+          "package": "Newtonsoft.Json"
+        },
+        {
+          "package": "System.IdentityModel.Tokens.Jwt"
+        }
+      ],
+      "not_covered": "Privilege escalation: UsersController.Put copies `role` from the request body; any signed-in user can edit any user.",
+      "clean": []
+    },
+    {
+      "name": "railsgoat",
+      "url": "https://github.com/OWASP/railsgoat",
+      "commit": "f5951f13089d85c979de09e7da3c8c0fb982f94a",
+      "issues": [
+        {
+          "file": "app/controllers/users_controller.rb",
+          "line": 29,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "app/controllers/users_controller.rb",
+          "line": 50,
+          "match": [
+            "mass",
+            "permit",
+            "CWE-915"
+          ]
+        },
+        {
+          "file": "app/controllers/password_resets_controller.rb",
+          "line": 6,
+          "match": [
+            "deserial",
+            "CWE-502",
+            "pickle",
+            "marshal"
+          ]
+        },
+        {
+          "file": "app/controllers/password_resets_controller.rb",
+          "line": 36,
+          "match": [
+            "XSS",
+            "CWE-79",
+            "autoescape"
+          ]
+        },
+        {
+          "file": "app/controllers/password_resets_controller.rb",
+          "line": 48,
+          "match": [
+            "MD5",
+            "weak hash",
+            "CWE-327",
+            "CWE-328",
+            "CWE-916",
+            "B324"
+          ]
+        },
+        {
+          "file": "app/controllers/api/v1/mobile_controller.rb",
+          "line": 10,
+          "match": [
+            "constantize",
+            "reflection",
+            "CWE-470",
+            "VX-RB-EVAL"
+          ]
+        },
+        {
+          "file": "app/controllers/benefit_forms_controller.rb",
+          "line": 12,
+          "match": [
+            "constantize",
+            "reflection",
+            "CWE-470",
+            "VX-RB-EVAL"
+          ]
+        },
+        {
+          "file": "app/models/benefits.rb",
+          "line": 15,
+          "match": [
+            "CMD",
+            "command",
+            "CWE-78"
+          ]
+        },
+        {
+          "file": "app/models/user.rb",
+          "line": 55,
+          "match": [
+            "MD5",
+            "weak hash",
+            "CWE-327",
+            "CWE-328",
+            "CWE-916",
+            "B324"
+          ]
+        },
+        {
+          "file": "config/initializers/secret_token.rb",
+          "line": 8,
+          "match": [
+            "secret",
+            "key",
+            "CWE-798",
+            "CWE-1391"
+          ]
+        },
+        {
+          "file": "app/views/layouts/shared/_header.html.erb",
+          "line": 47,
+          "match": [
+            "XSS",
+            "CWE-79",
+            "autoescape"
+          ]
+        },
+        {
+          "file": "app/controllers/admin_controller.rb",
+          "line": 39,
+          "match": [
+            "mass",
+            "CWE-915"
+          ]
+        },
+        {
+          "file": "app/models/analytics.rb",
+          "line": 3,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "app/controllers/tutorials_controller.rb",
+          "line": 57,
+          "match": [
+            "REDOS",
+            "CWE-1333"
+          ]
+        }
+      ],
+      "not_covered": "API token check by SHA1 of a salted id (api/v1/users_controller.rb) and DOM XSS in inline view scripts.",
+      "clean": []
+    },
+    {
+      "name": "NodeGoat",
+      "url": "https://github.com/OWASP/NodeGoat",
+      "commit": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+      "issues": [
+        {
+          "file": "app/routes/contributions.js",
+          "line": 32,
+          "match": [
+            "eval",
+            "code injection",
+            "CWE-94",
+            "CWE-95"
+          ]
+        },
+        {
+          "file": "app/routes/contributions.js",
+          "line": 33,
+          "match": [
+            "eval",
+            "code injection",
+            "CWE-94",
+            "CWE-95"
+          ]
+        },
+        {
+          "file": "app/routes/contributions.js",
+          "line": 34,
+          "match": [
+            "eval",
+            "code injection",
+            "CWE-94",
+            "CWE-95"
+          ]
+        },
+        {
+          "file": "app/data/allocations-dao.js",
+          "line": 78,
+          "match": [
+            "NoSQL",
+            "$where",
+            "CWE-943"
+          ]
+        },
+        {
+          "file": "app/routes/index.js",
+          "line": 72,
+          "match": [
+            "redirect",
+            "CWE-601"
+          ]
+        },
+        {
+          "file": "app/routes/research.js",
+          "line": 16,
+          "match": [
+            "SSRF",
+            "CWE-918"
+          ]
+        },
+        {
+          "file": "server.js",
+          "line": 137,
+          "match": [
+            "XSS",
+            "CWE-79",
+            "autoescape"
+          ]
+        },
+        {
+          "file": "app/routes/profile.js",
+          "line": 59,
+          "match": [
+            "REDOS",
+            "CWE-1333"
+          ]
+        },
+        {
+          "file": "config/env/all.js",
+          "line": 8,
+          "match": [
+            "VX-JS-WEAK-SECRET",
+            "secret"
+          ]
+        }
+      ],
+      "deps": [
+        {
+          "package": "marked"
+        }
+      ],
+      "not_covered": "Plaintext password storage and comparison (user-dao.js) and IDOR on /allocations/:userId.",
+      "clean": []
+    },
+    {
+      "name": "JavaVulnerableLab",
+      "url": "https://github.com/CSPF-Founder/JavaVulnerableLab",
+      "commit": "626a106a49777507beb51955d19ef9d271a9d4a5",
+      "issues": [
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/controller/LoginValidator.java",
+          "line": 52,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/controller/UsernameCheck.java",
+          "line": 48,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/controller/EmailCheck.java",
+          "line": 48,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/controller/Register.java",
+          "line": 58,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/controller/XPathQuery.java",
+          "line": 51,
+          "match": [
+            "XPath",
+            "CWE-643"
+          ]
+        },
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/controller/Open.java",
+          "line": 39,
+          "match": [
+            "redirect",
+            "CWE-601"
+          ]
+        },
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/controller/ForwardMe.java",
+          "line": 41,
+          "match": [
+            "redirect",
+            "CWE-601",
+            "PATH",
+            "traversal",
+            "CWE-22",
+            "forward"
+          ]
+        },
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/controller/xxe.java",
+          "line": 45,
+          "match": [
+            "XXE",
+            "CWE-611"
+          ]
+        },
+        {
+          "file": "src/main/java/org/cysecurity/cspf/jvl/model/HashMe.java",
+          "line": 16,
+          "match": [
+            "MD5",
+            "weak hash",
+            "CWE-327",
+            "CWE-328",
+            "CWE-916",
+            "B324"
+          ]
+        },
+        {
+          "file": "src/main/webapp/vulnerability/Injection/ping.jsp",
+          "line": 18,
+          "match": [
+            "CMD",
+            "command",
+            "CWE-78"
+          ]
+        },
+        {
+          "file": "src/main/webapp/vulnerability/sqli/download_id.jsp",
+          "line": 24,
+          "match": [
+            "SQL",
+            "CWE-89"
+          ]
+        },
+        {
+          "file": "src/main/webapp/vulnerability/ssrf/URLPreview.jsp",
+          "line": 40,
+          "match": [
+            "SSRF",
+            "CWE-918"
+          ]
+        },
+        {
+          "file": "src/main/webapp/vulnerability/deserialize/preferences.jsp",
+          "line": 66,
+          "match": [
+            "deserial",
+            "CWE-502",
+            "pickle",
+            "marshal"
+          ]
+        },
+        {
+          "file": "src/main/webapp/vulnerability/xss/search.jsp",
+          "line": 21,
+          "match": [
+            "XSS",
+            "CWE-79",
+            "autoescape"
+          ]
+        },
+        {
+          "file": "src/main/webapp/vulnerability/idor/download.jsp",
+          "line": 13,
+          "match": [
+            "PATH",
+            "traversal",
+            "CWE-22"
+          ]
+        }
+      ],
+      "deps": [
+        {
+          "package": "org.apache.logging.log4j:log4j-core"
+        },
+        {
+          "package": "commons-collections:commons-collections"
+        },
+        {
+          "package": "mysql:mysql-connector-java"
+        }
+      ],
+      "not_covered": "Most remaining labs (CSRF, OTP, fail-open, IDOR by id) are logic flaws without a local code pattern.",
+      "clean": []
+    },
+    {
+      "name": "vulnerable-java-application",
+      "url": "https://github.com/DataDog/vulnerable-java-application",
+      "commit": "e5c6c7a5b7edaaddf5c2856d491023edffd59877",
+      "issues": [
+        {
+          "file": "src/main/java/com/datadoghq/workshops/samplevulnerablejavaapp/service/DomainTestService.java",
+          "line": 26,
+          "match": [
+            "CMD",
+            "command",
+            "CWE-78"
+          ]
+        },
+        {
+          "file": "src/main/java/com/datadoghq/workshops/samplevulnerablejavaapp/service/WebsiteTestService.java",
+          "line": 27,
+          "match": [
+            "SSRF",
+            "CWE-918"
+          ]
+        },
+        {
+          "file": "src/main/java/com/datadoghq/workshops/samplevulnerablejavaapp/service/FileService.java",
+          "line": 17,
+          "match": [
+            "PATH",
+            "traversal",
+            "CWE-22"
+          ]
+        }
       ],
       "clean": []
     }

@@ -111,10 +111,11 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern, str, int]] = [
     # (Rails), `APP_KEY` (Laravel), `JWT_SECRET`: the generic rule below needs
     # the keyword right before the `=`, and `SECRET_KEY` puts `_KEY` there.
     ("Framework secret key", re.compile(
-        # Also `app.secret_key = "..."` (Flask's attribute) and
+        # Also `app.secret_key = "..."` (Flask's attribute), Rails'
+        # `config.secret_key_base = "..."` / `config.secret_token = "..."`, and
         # `app.config['SECRET_KEY_HMAC'] = "..."`. A real key may hold a space
         # (`'F12Zr47j\\3yX R~X@H!jm'`); prose does not pass the value test.
-        r"(?:\b(?:SECRET_KEY(?:_BASE|_[A-Z0-9]+)?|APP_KEY|JWT_SECRET(?:_KEY)?|SESSION_SECRET|NEXTAUTH_SECRET)|\.secret_key)\b[\"'\]]{0,2}\s*[:=]\s*['\"]([^'\"\s](?:[^'\"\n]{14,}[^'\"\s]))['\"]"
+        r"(?:\b(?:SECRET_KEY(?:_BASE|_[A-Z0-9]+)?|APP_KEY|JWT_SECRET(?:_KEY)?|SESSION_SECRET|NEXTAUTH_SECRET)|\.secret_key(?:_base)?|\.secret_token)\b[\"'\]]{0,2}\s*[:=]\s*['\"]([^'\"\s](?:[^'\"\n]{14,}[^'\"\s]))['\"]"
     ), "high", SPECIFICITY_KEYWORD_ASSIGNMENT),
     ("Hardcoded JWT", re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"), "medium", SPECIFICITY_STRUCTURAL),
     ("Generic password in assignment", re.compile(

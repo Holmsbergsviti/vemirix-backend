@@ -804,6 +804,47 @@ in its eight code-fix challenge snippets), PyGoat's two lab `app.secret_key`
 values, DVNA's `secret: 'keyboard cat'`. After the change: 22 of 22, no false
 alarm on DVWA's secure reference code.
 
+## Rules from the second blind test (22.12.2026)
+
+Eight more outside vulnerable apps (Python, Go, C#, Ruby, Node, Java/JSP; see
+`evals/README.md`): 37 of 71 labelled issues before, 69 of 71 after, false
+alarms 3 to 0. Every change is a bug class, not an app:
+
+| Change | Catches | Stays quiet for |
+|---|---|---|
+| JSP pages read as Java (`polyglot/jsp.py`) | scriptlets and `<%= expr %>` (as `out.print`), so SQL, command, SSRF, path and XSS rules apply to `.jsp` | markup, directives, comments |
+| `out.print(...)` is a response write | servlet and JSP XSS | `System.out`, values through `esc*()`/`encode*()`/`Encode.for*()` |
+| Literal words are not variables | | `out.print("Enter a payee.")` no longer "uses" `payee` (non-interpolating literals only) |
+| Branch defaults keep taint | `if term == "x" { term = "y" }` then `template.HTML(term)` | a value rebuilt from checked parts inside the check |
+| Multi-line assignments | `q := fmt.Sprintf(`SELECT ...` / `..., uid)` carries `uid` | |
+| `VX-SQL-RAW` | | Go `stmt.Exec/Query/QueryRow(args)`: arguments of a prepared statement |
+| `VX-SQL` keyword case | `"INSERT into users..."` | Title Case prose |
+| `@RequestBody` / `[FromBody]` objects | a DTO passed whole into a service (`rest.exchange(request.url)`) | `@PathVariable long id` and other typed scalars |
+| `VX-WEAK-PASSWORD-HASH` (Go, Java, C#, Ruby, JS) | MD5/SHA-1 next to a password or reset token, inside `hashPassword`/`generate_token`, or in a hash helper some caller hands a password | cache keys, ETags, checksums; lines under `#pragma warning disable CA53xx`, `nosec`, `NOSONAR` |
+| `VX-UNSIGNED-COOKIE-SESSION` (all incl. Python) | cookie → base64 → JSON → user, with no HMAC, signature or decryption step | Fernet, itsdangerous, JWT, Data Protection |
+| `VX-CORS-CREDENTIALS` (C#, JS) | `AllowAnyOrigin()` + `AllowCredentials()` in one policy; `origin: true/'*'` + `credentials: true` in one object | the two in different branches or objects |
+| `VX-XPATH` | XPath predicate literals spliced with values | constant predicates |
+| `VX-JAVA-FORWARD` | `getRequestDispatcher(input)` | fixed paths |
+| `VX-REFLECT`, `XmlSerializer(Type.GetType(x))` | class chosen by request input (Java, C#) | literal type names |
+| `VX-JS-NOSQL-WHERE` | `$where` built from strings | constant code; only `Number()`-cast values spliced |
+| `VX-JS-AUTOESCAPE-OFF`, `VX-PY-AUTOESCAPE-OFF` | `autoescape: false` (swig, nunjucks), `noEscape: true`, `autoescape=False` passed to aiohttp_jinja2 and other wrappers | Bandit's B701 still owns `jinja2.Environment` |
+| `VX-JS-WEAK-SECRET` | `*Secret:` keys, and placeholder values nobody replaced (`..._here`, `changeme`, `your_...`) | `process.env` |
+| `VX-RB-MASS` | `params[:user].to_unsafe_h` | |
+| `VX-RB-XSS-VIEW` (`.erb` only) | `current_user.first_name.html_safe`, `raw(@post.body)` | literals, `.inspect.html_safe`, `to_json` |
+| Framework secret key | Rails `config.secret_key_base = "..."`, `secret_token` | |
+| Ignore rules | `config/env/*.js` is scanned again | `env/` only skipped when it holds `pyvenv.cfg` or `bin/activate` |
+| .NET dependencies | `*.csproj`/`*.fsproj`/`*.vbproj` `PackageReference`, `Directory.Packages.props`, `packages.config` | floating (`1.*`) and range versions are reported as unresolved, never guessed |
+
+Noise check against main on 12 real repositories (Juice Shop, Mastodon,
+Jellyfin, eShopOnWeb, eladmin, halo, spring-petclinic, jpetstore-6,
+gin-gonic/examples, gotify, Flask, NetBox): new findings only on Juice Shop
+(its MD5 password hash and three `$where` injection challenges, plus the same
+lines in its code-fix snippets) and one Jellyfin line storing a SHA-1 of a
+listings-provider password. First versions also reported Jellyfin's CORS
+policy (origin and credentials in different branches), Mastodon's MD5 cache
+key (a helper called `perform`), a SHA-1 under `#pragma warning disable
+CA5350` and Juice Shop's `Number()`-cast `$where`; all four are now quiet.
+
 ## Evidence is masked before storage
 
 Credential material is redacted in `app/scanners/normalize.py` before a finding
