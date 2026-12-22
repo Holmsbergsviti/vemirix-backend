@@ -78,7 +78,8 @@ _PR = {
 
 
 def _scan_started(t: str | None, d: _D) -> str:
-    text = f"started a {d.get('mode') or 'standard'} scan of {t or 'a repository'}"
+    mode = {"pr": "pull request"}.get(d.get("mode") or "", d.get("mode") or "standard")
+    text = f"started a {mode} scan of {t or 'a repository'}"
     if d.get("branch"):
         text += f" ({d['branch']})"
     if d.get("pr_number"):
@@ -117,7 +118,7 @@ ACTIONS: dict[str, tuple[str, Callable[[str | None, _D], str]]] = {
     ),
     "scan.started": ("scan", _scan_started),
     "scan.cancelled": ("scan", lambda t, d: f"cancelled a scan of {t}"),
-    "scan.report_downloaded": ("scan", lambda t, d: f"downloaded the PDF report of a {t} scan"),
+    "scan.report_downloaded": ("scan", lambda t, d: f"downloaded the PDF report of a scan of {t}"),
     "finding.dismissed": (
         "finding", lambda t, d: f"dismissed {_q(t)} as {_DISMISS.get(d.get('kind'), 'dismissed')}",
     ),
