@@ -30,7 +30,7 @@ for code nobody here has seen. For that, see the blind check below.
 
 ## Blind check on outside apps
 
-`python -m evals.external` (`make eval-external`) clones four public,
+`python -m evals.external` (`make eval-external`) clones public,
 deliberately vulnerable apps that are not in the corpus (Vulnerable-Flask-App,
 VAmPI, DVWA, dvws-node) at pinned commits and checks 22 labelled issues plus
 files that must stay clean (DVWA's secure reference code). Labels live in
@@ -41,6 +41,31 @@ rule was changed for them.
 |---|---|---|
 | 21.12.2026, before | 15 of 22 | 2 (DVWA `impossible.php`, critical) |
 | 22.12.2026, after the rules below | 22 of 22 | 0 |
+
+**Round 2 (22.12.2026).** Eight more apps in six languages, labelled from each
+app's docs and source before any scan: dvpwa and vulpy (Python; vulpy's
+`good/` twin is the clean reference), govwa (Go), dvcsharp-api (C#),
+railsgoat (Ruby), NodeGoat (Node), JavaVulnerableLab (Java servlets and JSP)
+and DataDog's vulnerable-java-application (Spring). Labels now also name
+vulnerable **dependencies** (`deps`): log4j-core 2.12.1, commons-collections
+3.1, marked 0.3.5, gin 1.6.3, Newtonsoft.Json 11.0.2 and others.
+
+| Date | Round 2 issues found | False alarms |
+|---|---|---|
+| 22.12.2026, before | 37 of 71 | 3 (Go prepared statements read as raw SQL) |
+| 22.12.2026, after | 69 of 71 | 0 |
+
+The before figure counts three label mistakes as found (a CWE-94 title for
+`constantize`, a secrets finding whose title lacks the word "secret", an XXE
+reported at the factory line rather than the parse); the raw first run said
+33. One label was moved to where the scanner reports a bug it did not report
+anywhere before the fix (railsgoat `to_unsafe_h`, line 39 not 45). Still
+missed: Jinja `| safe` on stored text in vulpy, and a string-interpolated
+`select("#{col}")` inside a Rails scope.
+
+OSV is asked live; where `api.osv.dev` is unreachable (cloud sandboxes) the
+dependency labels are checked against OSV's public data dumps
+(`evals/osv_offline.py`, downloaded once per ecosystem).
 
 What it still does not find, stated in `external.json`: VAmPI's object-level
 authorization and mass-assignment flaws, which have no local code pattern.

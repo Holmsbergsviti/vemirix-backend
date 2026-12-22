@@ -41,6 +41,7 @@ class Rule:
     category: str = "sast"
     confidence: str = "medium"
     first_arg: bool = False                  # judge only the call's first argument
+    paths: re.Pattern[str] | None = None     # only files whose path matches (views, templates)
 
 
 JS = frozenset({"javascript"})
@@ -69,14 +70,14 @@ _REDIRECT_FIX = "Redirect only to relative paths or an allow-list of hosts."
 # Upper or lower case, as SQL is written; never Title Case, which is English
 # ("Insert into post", "Select a file from your computer").
 _SQL_LITERAL = (
-    r"""["'`]\s*(?:SELECT\b[^"'`]*\bFROM\b|INSERT\s+INTO\b|UPDATE\s+[\w.\[\]"`$>{}-]+\s+SET\b|DELETE\s+FROM\b)"""
+    r"""["'`]\s*(?:SELECT\b[^"'`]*\b(?i:from)\b|INSERT\s+(?i:into)\b|UPDATE\s+[\w.\[\]"`$>{}-]+\s+(?i:set)\b|DELETE\s+(?i:from)\b)"""
     r"""|["'`]\s*(?:select\b[^"'`]*\bfrom\b|insert\s+into\b|update\s+[\w.\[\]"`$>{}-]+\s+set\b|delete\s+from\b)"""
     r"""|["'`][^"'`]*\b(?:WHERE|ORDER\s+BY|VALUES)\b"""
 )
 
 
-def _r(pattern: str) -> re.Pattern[str]:
-    return re.compile(pattern)
+def _r(pattern: str, flags: int = 0) -> re.Pattern[str]:
+    return re.compile(pattern, flags)
 
 
 RULES: tuple[Rule, ...] = (
@@ -100,6 +101,28 @@ RULES: tuple[Rule, ...] = (
         "query.",
         "Never accept SQL from a client. Expose named filters and build the query "
         "from constants with bound parameters.", when="tainted",
+        # `stmt, _ := db.Prepare(q)` then `stmt.QueryRow(name, pass)`: every
+        # argument of a prepared statement's Exec/Query is a bound parameter.
+        unless=_r(r"\b\w*(?:[sS]tmt|[sS]tatement)\w*\s*\.\s*(?:Exec|Query|QueryRow)(?:Context)?\s*\("),
+    ),
+    Rule(
+        "VX-XPATH", ALL, "XPath query built from strings",
+        _r(r"""["'](?:/{1,2}[\w:*-]+)+\[[^"'\]]*=\s*'?["']\s*(?:\+|\.|\)|,)"""),
+        "medium", 643,
+        "An XPath predicate assembled from input lets `' or '1'='1` rewrite it: a "
+        "login checked against an XML user list accepts any password.",
+        "Bind values as XPath variables (XPathVariableResolver, $name) or reject "
+        "anything but the expected characters before building the expression.",
+        when="spliced", tainted_severity="high",
+    ),
+    Rule(
+        "VX-REFLECT", JAVA | CS, "Class chosen by request input",
+        _r(r"\bClass\.forName\s*\(|\bType\.GetType\s*\(|\bActivator\.CreateInstance\s*\(\s*(?!typeof)|\bAssembly\.Load(?:From)?\s*\("),
+        "high", 470,
+        "The request names the class to load or build. Any type on the classpath "
+        "becomes reachable, including ones whose constructors or setters run "
+        "commands (the same gadgets that make deserialization exploitable).",
+        "Map the input onto an allow-list of known types.", when="tainted",
     ),
 
     Rule(
@@ -172,7 +195,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "VX-JS-SSRF", JS, "Outbound request to a customer-supplied URL",
-        _r(r"\b(?:fetch|axios(?:\.(?:get|post|put|patch|delete|head|request))?|got(?:\.\w+)?|needle|https?\.(?:get|request)|superagent\.\w+)\s*\("),
+        _r(r"\b(?:fetch|axios(?:\.(?:get|post|put|patch|delete|head|request))?|got(?:\.\w+)?|needle(?:\.\w+)?|https?\.(?:get|request)|superagent\.\w+)\s*\("),
         "high", 918,
         "The server fetches whatever address the customer names, including internal "
         "services and the cloud metadata endpoint.",
@@ -196,6 +219,26 @@ RULES: tuple[Rule, ...] = (
         "string is expected.",
     ),
     Rule(
+        "VX-JS-NOSQL-WHERE", JS, "MongoDB $where built from strings",
+        _r(r"""['"]?\$where['"]?\s*:\s*(?:`|["']|\w)"""),
+        "medium", 943,
+        "$where runs its string as JavaScript inside the database. Spliced input "
+        "can rewrite the condition (`1'; return true; '`) or loop forever.",
+        "Use ordinary query operators ({ stocks: { $gt: n } }) with a parsed, "
+        "range-checked number; $where is rarely needed.",
+        when="spliced", tainted_severity="high",
+    ),
+    Rule(
+        "VX-JS-AUTOESCAPE-OFF", JS, "Template auto-escaping switched off",
+        _r(r"\bautoescape\s*:\s*false\b|\bnoEscape\s*:\s*true\b"),
+        "medium", 79,
+        "With escaping off, every value a template prints is raw HTML: any field "
+        "a user can set (a name, a comment) becomes stored XSS.",
+        "Leave auto-escaping on and mark the few trusted HTML values as safe one "
+        "by one.",
+        category="configuration", confidence="high",
+    ),
+    Rule(
         "VX-JS-XSS", JS, "Request input written into HTML",
         _r(r"\.(?:innerHTML|outerHTML)\s*\+?=|\bdocument\.write(?:ln)?\s*\(|\bres\.send\s*\("),
         "high", 79,
@@ -214,7 +257,9 @@ RULES: tuple[Rule, ...] = (
         "VX-JS-WEAK-SECRET", JS, "Signing secret is a short, guessable literal",
         _r(
             r"\bjwt\.(?:sign|verify)\s*\([^,()]+,\s*['\"`][^'\"`]{1,15}['\"`]"
-            r"|\b(?:secret|secretOrKey|jwtSecret|secretOrPrivateKey)\s*:\s*['\"`][^'\"`$]{1,15}['\"`]"
+            r"|\b(?:secret|secretOrKey|\w*Secret|secretOrPrivateKey)\s*:\s*['\"`][^'\"`$]{1,15}['\"`]"
+            # A placeholder nobody replaced: `cookieSecret: "session_cookie_secret_key_here"`.
+            r"|\b(?:secret|\w*Secret|SECRET)\s*[:=]\s*['\"`][^'\"`$]*(?i:_here\b|change_?me|your[_-]|replace_?me|placeholder)[^'\"`$]*['\"`]"
             r"|\bcookieParser\s*\(\s*['\"`][^'\"`]{1,15}['\"`]"
         ),
         "high", 1391,
@@ -489,13 +534,22 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "VX-JAVA-XSS", JAVA, "Request input written into the response",
-        _r(r"\.getWriter\(\)\.(?:write|print|println|append)\s*\("),
+        _r(r"\.getWriter\(\)\.(?:write|print|println|append)\s*\(|(?<![\w.])out\.(?:write|print|println|append)\s*\("),
         "high", 79,
         "Input written unescaped into an HTML response runs as script in the "
         "victim's browser.",
         "Escape with an encoder (OWASP Java Encoder) or render through a template "
         "engine that escapes.",
-        when="tainted", unless=_r(r"\b(?:Encode\.forHtml|escapeHtml\d?|HtmlUtils\.htmlEscape)\s*\("),
+        when="tainted", unless=_r(r"\b(?:Encode\.for\w+|escape\w*|esc|encode\w*|sanitize\w*|HtmlUtils\.htmlEscape|StringEscapeUtils\.escape\w*)\s*\(", re.I),
+    ),
+    Rule(
+        "VX-JAVA-FORWARD", JAVA, "Request forwarded to a customer-chosen path",
+        _r(r"\.getRequestDispatcher\s*\("),
+        "high", 22,
+        "A server-side forward skips the filters that guard URLs from outside: "
+        "`/WEB-INF/web.xml` or an admin page is served to whoever names it.",
+        "Forward only to paths from a fixed table, chosen by a key the request "
+        "supplies.", when="tainted",
     ),
     Rule(
         "VX-JAVA-REDIRECT", JAVA, "Redirect to a customer-supplied location",
@@ -575,7 +629,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "VX-RB-MASS", RUBY, "Every request parameter permitted for mass assignment",
-        _r(r"\bparams(?:\.require\([^)]*\))?\.permit!"),
+        _r(r"\bparams(?:\.require\([^)]*\))?\.permit!|\bparams(?:\[[^\]]+\]|\.require\([^)]*\))*\.to_unsafe_h\b"),
         "medium", 915,
         "permit! lets the request set any attribute, including `admin` or `owner_id`.",
         "List the permitted attributes explicitly with permit(:a, :b).",
@@ -587,6 +641,20 @@ RULES: tuple[Rule, ...] = (
         "html_safe and raw switch off Rails' escaping for this value.",
         "Render the plain value and let ERB escape it; use sanitize() for markup.",
         when="tainted", unless=_r(r"\bsanitize\s*\("),
+    ),
+    Rule(
+        "VX-RB-XSS-VIEW", RUBY, "Stored value printed as raw HTML",
+        # `current_user.first_name.html_safe`: a field the user set, unescaped.
+        # A literal (`'<i>'.html_safe`, `"...".inspect.html_safe`) is not matched.
+        _r(r"(?<![\"'\w.@:])@?[a-z_]\w*(?:\.[a-z_]\w*)+\.html_safe\b|\braw\s*\(?\s*@?[a-z_]\w*\.[a-z_]\w*"),
+        "medium", 79,
+        "html_safe and raw print the value as markup. A field a user can edit "
+        "(a name, a bio, a comment) then carries script to everyone who views it.",
+        "Print the value plainly and let ERB escape it; use sanitize() where some "
+        "markup must survive.",
+        unless=_r(r"\b(?:sanitize|strip_tags|h|html_escape|t|to_json|inspect|render|link_to|content_tag)\b[\s(]"
+                  r"|\.(?:to_json|inspect|html_escape|sanitize)\b|_path\b|_url\b|_tag\b"),
+        paths=_r(r"\.erb$"),
     ),
     Rule(
         "VX-RB-REDIRECT", RUBY, "Redirect to a customer-supplied location",
@@ -715,7 +783,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "VX-CS-DESER", CS, "Insecure .NET deserializer",
-        _r(r"\bnew\s+(?:BinaryFormatter|NetDataContractSerializer|SoapFormatter|LosFormatter|ObjectStateFormatter)\s*\(|\bTypeNameHandling\s*=\s*TypeNameHandling\.(?:All|Auto|Objects|Arrays)\b"),
+        _r(r"\bnew\s+(?:BinaryFormatter|NetDataContractSerializer|SoapFormatter|LosFormatter|ObjectStateFormatter)\s*\(|\bnew\s+XmlSerializer\s*\(\s*Type\.GetType\s*\(\s*(?![\"@])|\bTypeNameHandling\s*=\s*TypeNameHandling\.(?:All|Auto|Objects|Arrays)\b"),
         "high", 502,
         "These deserializers instantiate whatever type the payload names: remote code "
         "execution on untrusted input.",

@@ -603,7 +603,7 @@ def analyse(files: list[SourceFile]) -> dict[str, FileFlow]:
                     seed_key = (fn.line, pos)
                     if not fn.params[pos] or seed_key in flows[target.rel].seeds:
                         continue
-                    if not fn.can_carry_text(pos, target.language):
+                    if not fn.can_carry_text(pos, target.language) and not _bound_request_object(src, call.line, arg):
                         continue
                     if not _arg_carries_input(ctx, arg, call.line):
                         continue
@@ -619,6 +619,24 @@ def analyse(files: list[SourceFile]) -> dict[str, FileFlow]:
             break
         dirty = [by_rel[r] for r in sorted(touched)]
     return flows
+
+
+# A controller parameter the framework fills from the request body or query:
+# `@RequestBody WebsiteTestRequest request`, `[FromBody] UserDto dto`. Its type
+# is the application's own class, but every string field in it is input.
+# Path and query bindings stay with the declared-type rule: `@PathVariable long
+# id` is a number whatever the request says.
+_REQUEST_BINDING = r"(?:@(?:RequestBody|ModelAttribute)\b|\[(?:FromBody|FromForm)\])"
+
+
+def _bound_request_object(src: SourceFile, line: int, arg: str) -> bool:
+    if src.language not in ("java", "csharp") or not re.fullmatch(r"[A-Za-z_]\w*", arg.strip()):
+        return False
+    fn = next((f for f in src.defs if f.line <= line <= f.end), None)
+    if fn is None:
+        return False
+    header = " ".join(src.lines[max(0, fn.line - 1): min(fn.end, fn.line + 4)])
+    return bool(re.search(rf"{_REQUEST_BINDING}(?:\s*\([^)]*\))?\s+(?:final\s+)?[\w.<>\[\]?]+\s+{re.escape(arg.strip())}\b", header))
 
 
 def _returns_input(ctx: FileContext, src: SourceFile, fn: FunctionDef) -> bool:

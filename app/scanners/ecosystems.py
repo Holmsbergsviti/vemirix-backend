@@ -285,6 +285,67 @@ def parse_nuget_lock(text: str) -> dict[str, str]:
     return out
 
 
+# Most .NET projects have no lockfile: versions live in the project file
+# (`<PackageReference Include="Newtonsoft.Json" Version="11.0.2" />`), in
+# Directory.Packages.props under central package management (`<PackageVersion
+# Include=... Version=.../>`), or in an old packages.config.
+DOTNET_PROJECT_SUFFIXES = (".csproj", ".fsproj", ".vbproj")
+_NUGET_REF = re.compile(
+    r"<(?:PackageReference|PackageVersion)\b(?P<attrs>[^>]*?)(?:/>|>(?P<body>.*?)</(?:PackageReference|PackageVersion)>)",
+    re.S | re.I,
+)
+_NUGET_CONFIG = re.compile(r"<package\b(?P<attrs>[^>]*?)/?>", re.I)
+
+
+def _xml_attr(attrs: str, name: str) -> str | None:
+    m = re.search(rf"\b{name}\s*=\s*\"([^\"]*)\"", attrs, re.I)
+    return m.group(1).strip() if m else None
+
+
+def _nuget_version(version: str | None) -> str | None:
+    """A single exact version; ranges (`[1.0,2.0)`), floats (`1.*`) and `$(Prop)` are not."""
+    if not version:
+        return None
+    version = version.strip()
+    if re.fullmatch(r"\[\s*([\w.\-+]+)\s*\]", version):
+        version = version.strip("[] ")
+    return version if re.fullmatch(r"\d+(?:\.\d+){0,3}(?:-[\w.\-]+)?", version) else None
+
+
+def parse_dotnet_project(text: str) -> tuple[dict[str, str], set[str]]:
+    pinned: dict[str, str] = {}
+    loose: set[str] = set()
+    for m in _NUGET_REF.finditer(text):
+        attrs = m.group("attrs")
+        name = _xml_attr(attrs, "Include") or _xml_attr(attrs, "Update")
+        if not name:
+            continue
+        raw = _xml_attr(attrs, "Version") or _xml_attr(attrs, "VersionOverride")
+        if raw is None and m.group("body"):
+            body = re.search(r"<Version>\s*([^<]+?)\s*</Version>", m.group("body"), re.I)
+            raw = body.group(1) if body else None
+        version = _nuget_version(raw)
+        if version:
+            pinned[name] = version
+        else:
+            loose.add(name)
+    return pinned, loose
+
+
+def parse_packages_config(text: str) -> tuple[dict[str, str], set[str]]:
+    pinned: dict[str, str] = {}
+    loose: set[str] = set()
+    for m in _NUGET_CONFIG.finditer(text):
+        name, version = _xml_attr(m.group("attrs"), "id"), _nuget_version(_xml_attr(m.group("attrs"), "version"))
+        if not name:
+            continue
+        if version:
+            pinned[name] = version
+        else:
+            loose.add(name)
+    return pinned, loose
+
+
 # ── Maven ──────────────────────────────────────────────────────────────────
 
 _POM_DEP = re.compile(
@@ -642,7 +703,18 @@ MANIFESTS: dict[str, tuple[str, Callable[[str], tuple[dict[str, str], set[str]]]
     "build.gradle": ("Maven", parse_build_gradle),
     "build.gradle.kts": ("Maven", parse_build_gradle),
     "libs.versions.toml": ("Maven", parse_version_catalog),
+    "directory.packages.props": ("NuGet", parse_dotnet_project),
+    "packages.config": ("NuGet", parse_packages_config),
 }
+
+
+def is_manifest(name: str) -> bool:
+    """`name` (lower case) is a manifest this module reads."""
+    return (
+        name in MANIFESTS
+        or (name.startswith("requirements") and name.endswith(".txt"))
+        or name.endswith(DOTNET_PROJECT_SUFFIXES)
+    )
 
 # requirements*.txt is matched by glob rather than exact name.
 REQUIREMENTS_GLOB = "requirements*.txt"
@@ -690,6 +762,8 @@ def parse_manifest(path: Path) -> tuple[str, dict[str, str], set[str]]:
         pinned, loose = parse_requirements_txt(_read(path))
         return "PyPI", pinned, loose
     entry = MANIFESTS.get(name)
+    if not entry and name.endswith(DOTNET_PROJECT_SUFFIXES):
+        entry = ("NuGet", parse_dotnet_project)
     if not entry:
         return "", {}, set()
     ecosystem, parser = entry

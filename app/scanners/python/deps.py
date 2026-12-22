@@ -43,9 +43,9 @@ from app.scanners.dep_judgement import (
 from app.scanners.ecosystems import (
     ECOSYSTEM_LABELS,
     LOCKFILES,
-    MANIFESTS,
     Package,
     gradle_scopes,
+    is_manifest,
     parse_lockfile,
     parse_manifest,
 )
@@ -234,8 +234,7 @@ class DepsScanner(ScannerBase):
             if name == "package.json":
                 self.npm_manifests[self._relative(path.parent) or "."] = load_manifest(path)
 
-            is_requirements = name.startswith("requirements") and name.endswith(".txt")
-            if name in MANIFESTS or is_requirements:
+            if is_manifest(name):
                 ecosystem, exact, ranges = parse_manifest(path)
                 if not ecosystem:
                     continue

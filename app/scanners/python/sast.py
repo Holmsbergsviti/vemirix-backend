@@ -22,10 +22,12 @@ Wraps Bandit. Two things are deliberately not passed through unchanged:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 
 from app.scanners.base import RawFinding, ScannerBase, tool_env
 from app.scanners.polyglot import SUPPORTED_LANGUAGES, PolyglotSASTScanner
+from app.scanners.polyglot.authn import UNSIGNED_COOKIE, unsigned_cookie_sessions
 from app.scanners.polyglot.fallbacks import SecretFallbackScanner
 from app.scanners.python.flows import findings_for_file
 from app.scanners.python.secrets import _TEST_FILENAME
@@ -174,6 +176,10 @@ def _without_bandit_overlap(flows: list[RawFinding], bandit: list[RawFinding]) -
     ]
 
 
+_AUTOESCAPE_OFF = re.compile(r"\bautoescape\s*=\s*False\b")
+_JINJA_ENVIRONMENT = re.compile(r"\bEnvironment\s*\(")
+
+
 class SASTScanner(ScannerBase):
     name = "sast"
 
@@ -261,7 +267,41 @@ class SASTScanner(ScannerBase):
             except OSError:
                 continue
             findings.extend(findings_for_file(self.name, rel, text))
+            findings.extend(self._python_patterns(rel, text))
         return findings
+
+    def _python_patterns(self, rel: str, text: str) -> list[RawFinding]:
+        """Cross-language checks that also apply to Python: see polyglot/authn.py."""
+        lines = text.splitlines()
+        out: list[RawFinding] = []
+        for lineno, evidence in unsigned_cookie_sessions(rel, lines, "python"):
+            out.append(RawFinding(
+                scanner=self.name, severity="high", category="sast",
+                title=f"{UNSIGNED_COOKIE['title']} ({UNSIGNED_COOKIE['rule_id']})",
+                description=UNSIGNED_COOKIE["description"], file_path=rel, line_start=lineno,
+                evidence=evidence.strip()[:300] or None,
+                remediation=f"CWE-{UNSIGNED_COOKIE['cwe']}. {UNSIGNED_COOKIE['fix']}",
+                extra={"confidence": "high", "test_id": UNSIGNED_COOKIE["rule_id"], "language": "Python"},
+            ))
+        for lineno, line in enumerate(lines, start=1):
+            # Bandit's B701 covers jinja2.Environment; aiohttp_jinja2.setup,
+            # Jinja2Templates and other wrappers pass the same switch through.
+            if _AUTOESCAPE_OFF.search(line) and not _JINJA_ENVIRONMENT.search(line) and not line.lstrip().startswith("#"):
+                out.append(RawFinding(
+                    scanner=self.name, severity="medium", category="configuration",
+                    title="Template auto-escaping switched off (VX-PY-AUTOESCAPE-OFF)",
+                    description=(
+                        "With escaping off, every value a template prints is raw HTML: any field a "
+                        "user can set (a name, a comment) becomes stored XSS."
+                    ),
+                    file_path=rel, line_start=lineno, evidence=line.strip()[:300] or None,
+                    remediation=(
+                        "CWE-79. Leave auto-escaping on (autoescape=True or select_autoescape()) and mark "
+                        "trusted HTML with Markup() one value at a time."
+                    ),
+                    extra={"confidence": "high", "test_id": "VX-PY-AUTOESCAPE-OFF", "language": "Python"},
+                ))
+        return out
 
     def _scan_bandit(self) -> list[RawFinding]:
         findings: list[RawFinding] = []
