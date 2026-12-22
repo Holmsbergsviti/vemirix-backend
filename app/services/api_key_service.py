@@ -27,6 +27,7 @@ from app.db.base import new_uuid
 from app.models.api_key import ApiKey, ApiKeyScope
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember
+from app.services import activity_service
 
 logger = get_logger(__name__)
 
@@ -129,6 +130,10 @@ async def create_key(
     await db.flush()
     await db.refresh(key)
     logger.info("API key created", key_id=key.id, workspace_id=workspace_id, scopes=scope_str)
+    await activity_service.record_by_id(
+        db, workspace_id, "api_key.created", user_id, target_type="api_key", target_id=key.id,
+        target_name=key.name, details={"scopes": scope_str, "prefix": key.prefix},
+    )
     return key, raw
 
 
@@ -154,6 +159,10 @@ async def revoke_key(db: AsyncSession, workspace_id: str, key_id: str, user_id: 
         # Same answer as a missing key: members cannot see each other's keys.
         raise NotFoundError("API key not found.")
     key.revoked_at = datetime.now(UTC)
+    await activity_service.record_by_id(
+        db, workspace_id, "api_key.revoked", user_id, target_type="api_key", target_id=key.id,
+        target_name=key.name,
+    )
     logger.info("API key revoked", key_id=key.id, workspace_id=workspace_id, by=user_id)
 
 

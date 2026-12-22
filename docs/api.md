@@ -261,6 +261,40 @@ sums of those scans' severity counts.
 > (or none had a score), so a chart never joins two scales. Read progress from
 > the counts: the score saturates by design (see `app/ai/risk_score.py`).
 
+### `GET /workspaces/{workspace_id}/activity`
+Who did what in the workspace, newest first. **Owners and admins only**
+(403 for members, 404 outside the workspace). Kept for 365 days.
+
+Query: `limit` (1–200, default 50), `before` (the previous page's
+`next_cursor`), `category` (`auth | member | repo | scan | finding | settings`),
+`actor_id`, `since`, `until` (ISO 8601).
+
+**Response `200`:**
+```json
+{
+  "events": [{
+    "id": "…",
+    "at": "2026-12-22T10:15:03+00:00",
+    "action": "finding.dismissed",
+    "category": "finding",
+    "summary": "dismissed \"SQL injection\" as an accepted risk",
+    "actor": {"kind": "user", "id": "…", "name": "Dana"},
+    "target": {"type": "finding", "id": "…", "name": "SQL injection"},
+    "details": {"kind": "accepted_risk", "repo": "acme/api", "file": "app/db.py"}
+  }],
+  "next_cursor": "…"
+}
+```
+`actor.kind` is `user`, `api_key` (an API key or AI connector acting as the
+user in `id`) or `system` (scheduled scans, GitHub pull request checks).
+Events never hold secrets: a webhook is logged by host only.
+
+### `GET /workspaces/{workspace_id}/activity/export?format=csv`
+The same events (same filters) as a download, `csv` or `json`, newest first,
+up to 50,000 rows; `X-Vemirix-Truncated: true` when there were more. CSV cells
+that would start a spreadsheet formula are prefixed with `'`. The export is
+itself logged (`activity.exported`).
+
 ---
 
 ## Repos

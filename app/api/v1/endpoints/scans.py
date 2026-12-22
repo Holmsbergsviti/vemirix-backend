@@ -18,7 +18,7 @@ from app.core.logging import get_logger
 from app.core.modes import DEFAULT_MODE, MODES, unavailable_reason
 from app.core.plans import get_budget
 from app.models.scan_job import ScanStatus
-from app.services import fix_service, suppression_service, tracking_service
+from app.services import activity_service, fix_service, suppression_service, tracking_service
 from app.services.scan_service import (
     cancel_scan,
     compare_scan,
@@ -449,6 +449,13 @@ async def download_report(scan_id: str, current_user: CurrentUser, db: DBDep):
         raise NotFoundError(
             f"This scan has not produced a report: its status is '{job.status}'."
         )
+    activity_service.record(
+        db, job.repo.workspace_id, "scan.report_downloaded", user=current_user,
+        target_type="repo", target_id=job.repo_id, target_name=job.repo.full_name,
+        details={"scan_id": job.id},
+    )
+    # A redirect hands out the file before the request ends; keep the record.
+    await db.commit()
 
     # When object storage is configured the worker has already uploaded a copy;
     # hand out a short-lived presigned URL rather than re-rendering.

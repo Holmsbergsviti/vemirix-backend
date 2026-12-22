@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUser, DBDep
-from app.services import suppression_service
+from app.services import activity_service, suppression_service
 from app.services.pr_check_service import set_pr_checks
 from app.services.repo_service import (
     MAX_GROUP_LEN,
@@ -189,6 +189,13 @@ class SetDeploymentRequest(BaseModel):
     deployed_url: str | None
 
 
+def _log(db, repo, action: str, user, details: dict | None = None) -> None:
+    activity_service.record(
+        db, repo.workspace_id, action, user=user, target_type="repo",
+        target_id=repo.id, target_name=repo.full_name, details=details,
+    )
+
+
 @router.put("/{repo_id}/deployment", response_model=RepoOut)
 async def set_repo_deployment(
     workspace_id: str, repo_id: str, body: SetDeploymentRequest,
@@ -204,6 +211,7 @@ async def set_repo_deployment(
     """
     repo = await get_repo(db, workspace_id, repo_id, current_user.id)
     repo = await set_deployed_url(db, repo, body.deployed_url, current_user.id)
+    _log(db, repo, "repo.deployment_changed", current_user, {"url": repo.deployed_url})
     return _repo_out(repo)
 
 
@@ -250,6 +258,7 @@ async def set_workspace_repo_schedule(
     the schedule is switched off.
     """
     repo = await set_scan_schedule(db, workspace_id, repo_id, body.schedule, current_user.id)
+    _log(db, repo, "repo.schedule_changed", current_user, {"schedule": body.schedule})
     return _repo_out(repo)
 
 
@@ -268,6 +277,7 @@ async def set_workspace_repo_pr_checks(
     the check; "report" never fails.
     """
     repo = await set_pr_checks(db, workspace_id, repo_id, body.mode, current_user.id)
+    _log(db, repo, "repo.pr_checks_changed", current_user, {"mode": body.mode})
     return _repo_out(repo)
 
 
@@ -288,6 +298,7 @@ async def attach_workspace_repo(
     workspace_id: str, body: AttachRepoRequest, current_user: CurrentUser, db: DBDep
 ):
     repo = await attach_repo(db, workspace_id, current_user.id, body.model_dump())
+    _log(db, repo, "repo.connected", current_user)
     return _repo_out(repo)
 
 
@@ -301,7 +312,9 @@ async def get_workspace_repo(workspace_id: str, repo_id: str, current_user: Curr
 async def detach_workspace_repo(
     workspace_id: str, repo_id: str, current_user: CurrentUser, db: DBDep
 ):
+    repo = await get_repo(db, workspace_id, repo_id, current_user.id)
     await detach_repo(db, workspace_id, repo_id, current_user.id)
+    _log(db, repo, "repo.removed", current_user)
 
 
 @router.get("/{repo_id}/branches", response_model=list[BranchOut])

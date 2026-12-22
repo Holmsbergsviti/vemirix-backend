@@ -33,7 +33,9 @@ from app.db.base import new_uuid
 from app.models.repo import Repo
 from app.models.scan_architecture import ScanArchitecture
 from app.models.scan_job import ScanJob, ScanStatus
+from app.models.user import User
 from app.models.workspace import WorkspaceMember
+from app.services import activity_service
 from app.services.github_service import GitHubService
 from app.services.github_tokens import workspace_token
 
@@ -265,7 +267,9 @@ async def create_scan_job(
     branch: str | None = None,
     base_ref: str | None = None,
     api_key_id: str | None = None,
+    scheduled: bool = False,
 ) -> ScanJob:
+    """`scheduled`: started by the repository's scan schedule, as `user_id`."""
     repo = await _assert_repo_access(db, repo_id, user_id)
     spec = MODES.get(mode)
     if spec is None:
@@ -316,6 +320,7 @@ async def create_scan_job(
         api_key_id=api_key_id,
     )
     db.add(job)
+    await _record_start(db, repo, job, user_id, api_key_id, scheduled)
     # Commit before enqueueing. The worker reads the job in its own session and
     # can pick it up within milliseconds; committed only at the end of the
     # request, the row might not exist yet when it looks, and the scan would
@@ -340,6 +345,26 @@ async def create_scan_job(
         base_ref=base_ref, plan=budget.plan,
     )
     return job
+
+
+async def _record_start(
+    db: AsyncSession, repo: Repo, job: ScanJob, user_id: str,
+    api_key_id: str | None, scheduled: bool,
+) -> None:
+    from app.models.api_key import ApiKey
+
+    user = await db.get(User, user_id)
+    key = await db.get(ApiKey, api_key_id) if api_key_id else None
+    details = {"mode": job.mode, "branch": job.branch, "base": job.base_ref, "scan_id": job.id}
+    if scheduled:
+        actor = {"system": "Scheduled scan"}
+        details["run_as"] = activity_service.user_name(user) if user else None
+    else:
+        actor = {"user": user, "key": key}
+    activity_service.record(
+        db, repo.workspace_id, "scan.started", target_type="repo", target_id=repo.id,
+        target_name=repo.full_name, details=details, **actor,
+    )
 
 
 async def get_scan_job(db: AsyncSession, job_id: str, user_id: str) -> ScanJob:
@@ -454,10 +479,16 @@ async def compare_scan(
     )
 
 
-async def cancel_scan(db: AsyncSession, job_id: str, user_id: str) -> ScanJob:
+async def cancel_scan(db: AsyncSession, job_id: str, user_id: str, key=None) -> ScanJob:
+    """`key`: the API key acting for `user_id`, for the activity log."""
     job = await get_scan_job(db, job_id, user_id)
     if job.status not in (ScanStatus.QUEUED, ScanStatus.RUNNING):
         raise ForbiddenError(f"Cannot cancel a scan in '{job.status}' state.")
     job.status = ScanStatus.CANCELLED
     job.finished_at = datetime.now(UTC)
+    activity_service.record(
+        db, job.repo.workspace_id, "scan.cancelled", user=await db.get(User, user_id), key=key,
+        target_type="repo", target_id=job.repo_id, target_name=job.repo.full_name,
+        details={"scan_id": job.id, "branch": job.branch},
+    )
     return job

@@ -37,6 +37,7 @@ from app.models.repo import Repo
 from app.models.scan_job import ScanJob, ScanStatus
 from app.models.user import GitHubIdentity
 from app.models.workspace import WorkspaceMember
+from app.services import activity_service
 from app.services.github_app import ANNOTATIONS_PER_REQUEST, GitHubApp
 from app.services.github_service import GitHubService
 from app.services.github_tokens import usable_token
@@ -260,6 +261,12 @@ async def start_pr_check(db: AsyncSession, installation_id: int, github_repo_id:
             "in this workspace. Re-run the check on GitHub once they finish."
         )
     db.add(job)
+    activity_service.record(
+        db, repo.workspace_id, "scan.started", system="GitHub pull request",
+        target_type="repo", target_id=repo.id, target_name=repo.full_name,
+        details={"mode": "pr", "branch": head_ref, "base": base_ref,
+                 "pr_number": ref["number"], "scan_id": job.id},
+    )
     await db.commit()
 
     # The check run shows on the PR right away, before a worker picks the scan up.

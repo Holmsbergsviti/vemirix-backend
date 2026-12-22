@@ -42,6 +42,7 @@ from app.core.logging import get_logger
 from app.db.base import new_uuid
 from app.models.api_key import ApiKey, ApiKeyScope
 from app.models.oauth import OAuthClient, OAuthCode, OAuthToken, OAuthTokenKind
+from app.services import activity_service
 from app.services.api_key_service import (
     DISPLAY_PREFIX_LEN,
     _hash,
@@ -427,6 +428,10 @@ async def exchange_code(db: AsyncSession, form: dict[str, str]) -> dict:
     db.add(key)
     await db.flush()
     row.api_key_id = key.id
+    await activity_service.record_by_id(
+        db, row.workspace_id, "api_key.created", row.user_id, target_type="api_key",
+        target_id=key.id, target_name=key.name, details={"connector": True, "scopes": row.scopes},
+    )
     logger.info("OAuth connection created", key_id=key.id, client_id=client.id, workspace_id=row.workspace_id)
     return await _issue(db, key, client.id)
 

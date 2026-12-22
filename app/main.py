@@ -68,6 +68,8 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # Read by the browser app on downloads (the activity export).
+        expose_headers=["Content-Disposition", "X-Vemirix-Truncated"],
     )
 
     @app.middleware("http")

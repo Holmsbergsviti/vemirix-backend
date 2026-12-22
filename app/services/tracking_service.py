@@ -28,6 +28,7 @@ from app.models.finding_tracking import FindingTracking, TrackingStatus
 from app.models.scan_job import ScanJob
 from app.models.user import User
 from app.models.workspace import WorkspaceMember
+from app.services import activity_service
 from app.services.scan_service import get_scan_job
 from app.services.suppression_service import suppression_key
 
@@ -134,6 +135,7 @@ async def update(
             id=new_uuid(), repo_id=job.repo_id, match_key=key, status=TrackingStatus.OPEN,
         )
         db.add(record)
+    old_status, old_assignee = record.status, record.assignee_id
     if status is not None:
         if status == TrackingStatus.FIXED and record.status != TrackingStatus.FIXED:
             record.fixed_at = datetime.now(UTC)
@@ -150,6 +152,15 @@ async def update(
         status=record.status, assignee=record.assignee_id, by=user.id,
     )
     view = (await tracking_for(db, job.repo_id, workspace_id, [finding]))[finding.id]
+    if record.status != old_status:
+        activity_service.record_finding(
+            db, job, finding, "finding.status_changed", user=user, details={"status": record.status},
+        )
+    if record.assignee_id != old_assignee:
+        activity_service.record_finding(
+            db, job, finding, "finding.assigned", user=user,
+            details={"assignee": view.assignee_name, "assignee_id": view.assignee_id},
+        )
     return job, finding, view
 
 

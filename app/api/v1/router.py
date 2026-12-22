@@ -6,6 +6,7 @@ Purpose:
 """
 from fastapi import APIRouter
 
+from app.api.v1.endpoints.activity import router as activity_router
 from app.api.v1.endpoints.agent import router as agent_router
 from app.api.v1.endpoints.api_keys import router as api_keys_router
 from app.api.v1.endpoints.auth import router as auth_router
@@ -33,3 +34,4 @@ v1_router.include_router(usage_router)
 v1_router.include_router(api_keys_router)
 v1_router.include_router(agent_router)
 v1_router.include_router(connect_router)
+v1_router.include_router(activity_router)
