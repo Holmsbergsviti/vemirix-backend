@@ -36,6 +36,8 @@ from app.models.finding import Finding
 from app.models.fix_attempt import FixAttempt, FixStatus
 from app.models.repo import Repo
 from app.models.scan_job import ScanStatus
+from app.models.user import User
+from app.services import activity_service
 from app.services.github_app import GitHubApp
 from app.services.pr_check_service import authorize_installation
 from app.services.scan_service import get_scan_job
@@ -148,6 +150,9 @@ async def request_fix(db: AsyncSession, scan_id: str, finding_id: str, user_id: 
         requested_by=user_id, status=FixStatus.QUEUED, base_branch=job.branch or repo.default_branch,
     )
     db.add(attempt)
+    activity_service.record_finding(
+        db, job, finding, "finding.fix_requested", user=await db.get(User, user_id),
+    )
     # Before enqueueing, for the same reason as create_scan_job.
     await db.commit()
     try:

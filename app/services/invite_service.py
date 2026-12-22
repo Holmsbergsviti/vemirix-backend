@@ -27,6 +27,7 @@ from app.core.logging import get_logger
 from app.db.base import new_uuid
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceInvite, WorkspaceMember
+from app.services import activity_service
 
 logger = get_logger(__name__)
 
@@ -92,6 +93,10 @@ async def invite(
         db.add(member)
         await db.flush()
         logger.info("Member added", workspace_id=workspace_id, user_id=user.id, role=role)
+        await activity_service.record_by_id(
+            db, workspace_id, "member.added", inviter_id, target_type="member",
+            target_id=user.id, target_name=activity_service.user_name(user), details={"role": role},
+        )
         return InviteResult(member=member)
 
     # One open invitation per address: inviting again replaces the old link,
@@ -115,6 +120,10 @@ async def invite(
     db.add(record)
     await db.flush()
     logger.info("Invitation created", workspace_id=workspace_id, invite_id=record.id, role=role)
+    await activity_service.record_by_id(
+        db, workspace_id, "member.invited", inviter_id, target_type="invite",
+        target_id=record.id, target_name=address, details={"role": role},
+    )
     return InviteResult(invite=record, url=f"{settings.frontend_url.rstrip('/')}/app/invite/{token}")
 
 
@@ -141,6 +150,10 @@ async def revoke(db: AsyncSession, workspace_id: str, invite_id: str, user_id: s
     )
     if not record:
         raise NotFoundError("Invitation not found.")
+    await activity_service.record_by_id(
+        db, workspace_id, "member.invite_revoked", user_id, target_type="invite",
+        target_id=record.id, target_name=record.email,
+    )
     await db.delete(record)
 
 
@@ -167,6 +180,7 @@ async def accept(
 ) -> tuple[Workspace, WorkspaceMember]:
     record, workspace = await _open_invite(db, token)
     member = await membership(db, workspace.id, user_id)
+    joined = member is None
     if not member:
         member = WorkspaceMember(
             id=new_uuid(), workspace_id=workspace.id, user_id=user_id, role=record.role
@@ -176,6 +190,11 @@ async def accept(
     record.accepted_by = user_id
     await db.flush()
     logger.info("Invitation accepted", workspace_id=workspace.id, invite_id=record.id, user_id=user_id)
+    if joined:
+        await activity_service.record_by_id(
+            db, workspace.id, "member.joined", user_id, target_type="member", target_id=user_id,
+            details={"role": member.role},
+        )
     return workspace, member
 
 
@@ -190,5 +209,12 @@ async def remove_member(
         raise NotFoundError("Member not found.")
     if target.role == "owner":
         raise ForbiddenError("The workspace owner cannot be removed.")
+    left = target_user_id == user_id
+    gone = await db.get(User, target_user_id)
+    await activity_service.record_by_id(
+        db, workspace_id, "member.left" if left else "member.removed", user_id,
+        target_type="member", target_id=target_user_id,
+        target_name=activity_service.user_name(gone) if gone else None,
+    )
     await db.delete(target)
     logger.info("Member removed", workspace_id=workspace_id, user_id=target_user_id, by=user_id)

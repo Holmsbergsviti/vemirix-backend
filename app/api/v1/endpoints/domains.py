@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from app.api.deps import CurrentUser, DBDep
 from app.models.verified_domain import VERIFICATION_TTL, VerificationMethod, VerifiedDomain
+from app.services import activity_service
 from app.services.web.ownership import (
     challenge_instructions,
     delete_domain,
@@ -71,6 +72,13 @@ def _out(record: VerifiedDomain) -> DomainOut:
     )
 
 
+def _log(db, record: VerifiedDomain, action: str, user, details: dict | None = None) -> None:
+    activity_service.record(
+        db, record.workspace_id, action, user=user, target_type="domain",
+        target_id=record.id, target_name=record.hostname, details=details,
+    )
+
+
 @router.get("", response_model=list[DomainOut])
 async def list_workspace_domains(workspace_id: str, current_user: CurrentUser, db: DBDep):
     return [_out(d) for d in await list_domains(db, workspace_id, current_user.id)]
@@ -86,7 +94,10 @@ async def add_domain(
     Idempotent: asking twice returns the same challenge, so a token that has
     already been published stays valid.
     """
+    known = {d.id for d in await list_domains(db, workspace_id, current_user.id)}
     record = await get_or_create_challenge(db, workspace_id, body.hostname, current_user.id)
+    if record.id not in known:
+        _log(db, record, "domain.added", current_user)
     return _out(record)
 
 
@@ -96,7 +107,11 @@ async def check_domain(
 ):
     """Check the challenge now. Safe to call repeatedly while DNS propagates."""
     record = await get_domain(db, domain_id, workspace_id, current_user.id)
-    return _out(await verify_domain(db, record))
+    was = domain_status(record)
+    record = await verify_domain(db, record)
+    if domain_status(record) == "verified" and was != "verified":
+        _log(db, record, "domain.verified", current_user, {"method": record.method})
+    return _out(record)
 
 
 @router.delete("/{domain_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -105,4 +120,5 @@ async def remove_domain(
 ):
     """Forget a hostname. Repositories deployed there stop getting web checks."""
     record = await get_domain(db, domain_id, workspace_id, current_user.id)
+    _log(db, record, "domain.removed", current_user)
     await delete_domain(db, record)

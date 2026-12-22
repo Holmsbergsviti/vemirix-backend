@@ -8,6 +8,8 @@ Purpose:
 """
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -17,7 +19,7 @@ from app.core.errors import ConflictError, NotFoundError
 from app.db.base import new_uuid
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember
-from app.services import invite_service, webhook_service
+from app.services import activity_service, invite_service, webhook_service
 from app.services.trend_service import MAX_DAYS, workspace_trend
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -184,6 +186,11 @@ async def invite_member(
         id=new_uuid(), workspace_id=workspace_id, user_id=invitee.id, role=body.role
     )
     db.add(new_member)
+    activity_service.record(
+        db, workspace_id, "member.added", user=current_user, target_type="member",
+        target_id=invitee.id, target_name=activity_service.user_name(invitee),
+        details={"role": body.role},
+    )
     return MemberOut(
         user_id=invitee.id, email=invitee.email, display_name=invitee.display_name, role=body.role
     )
@@ -219,8 +226,15 @@ async def update_member_role(
         from app.core.errors import ForbiddenError
         raise ForbiddenError("Cannot change the role of the workspace owner.")
 
+    old_role = target.role
     target.role = body.role
     user = await db.get(User, user_id)
+    if old_role != body.role:
+        activity_service.record(
+            db, workspace_id, "member.role_changed", user=current_user, target_type="member",
+            target_id=user_id, target_name=activity_service.user_name(user) if user else None,
+            details={"from": old_role, "to": body.role},
+        )
     return MemberOut(
         user_id=user_id, email=user.email if user else None,
         display_name=user.display_name if user else None, role=body.role
@@ -293,12 +307,18 @@ async def put_webhook(
     earlier webhook and its secret.
     """
     ws, secret = await webhook_service.set_webhook(db, workspace_id, body.url, current_user.id)
+    # The host only: a Slack or Discord webhook URL is itself a credential.
+    activity_service.record(
+        db, workspace_id, "webhook.set", user=current_user,
+        details={"host": urlsplit(ws.webhook_url or "").hostname},
+    )
     return WebhookOut(url=ws.webhook_url, secret=secret)
 
 
 @router.delete("/{workspace_id}/webhook", status_code=204)
 async def delete_webhook(workspace_id: str, current_user: CurrentUser, db: DBDep):
     await webhook_service.clear_webhook(db, workspace_id, current_user.id)
+    activity_service.record(db, workspace_id, "webhook.removed", user=current_user)
 
 
 class WebhookTestOut(BaseModel):

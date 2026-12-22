@@ -11,7 +11,7 @@ from arq import cron
 from arq.connections import RedisSettings
 
 from app.db.session import AsyncSessionLocal
-from app.services import mcp_oauth_service
+from app.services import activity_service, mcp_oauth_service
 from app.services.fix_service import fail_stale_fixes
 from app.services.pr_check_service import close_finished_checks
 from app.services.repo_service import run_due_scans
@@ -27,13 +27,14 @@ async def reap_stale_scans(ctx: dict) -> int:
     and post the outcome of any pull request check that was left open.
 
     Also drops sign-out records and MCP OAuth codes and tokens that have
-    expired anyway.
+    expired anyway, and activity log rows past their retention.
     """
     async with AsyncSessionLocal() as db:
         count = await fail_stale_jobs(db)
         await fail_stale_fixes(db)
         await purge_expired(db)
         await mcp_oauth_service.purge_expired(db)
+        await activity_service.purge_old(db)
         await db.commit()
         # Pull request check runs whose scan ended without reporting back.
         await close_finished_checks(db)

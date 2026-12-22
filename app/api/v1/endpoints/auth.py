@@ -20,7 +20,7 @@ from app.core.security import (
     issue_token_pair,
     verify_oauth_state,
 )
-from app.services import session_service
+from app.services import activity_service, session_service
 from app.services.auth_service import (
     exchange_github_code,
     get_active_user,
@@ -68,6 +68,7 @@ class AuthResponse(BaseModel):
 @router.post("/register", response_model=AuthResponse, status_code=201)
 async def register(body: RegisterRequest, db: DBDep):
     user, tokens = await register_with_password(db, body.email, body.password, body.display_name)
+    await activity_service.record_for_all_workspaces(db, user, "auth.signed_up")
     return AuthResponse(
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name, avatar_url=user.avatar_url),
         tokens=tokens,
@@ -78,6 +79,9 @@ async def register(body: RegisterRequest, db: DBDep):
 @router.post("/login", response_model=AuthResponse)
 async def login(body: LoginRequest, db: DBDep):
     user, tokens = await login_with_password(db, body.email, body.password)
+    await activity_service.record_for_all_workspaces(
+        db, user, "auth.signed_in", {"method": "password"},
+    )
     return AuthResponse(
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name, avatar_url=user.avatar_url),
         tokens=tokens,
@@ -119,6 +123,9 @@ async def github_callback(code: str, state: str, db: DBDep):
     await session_service.consume_oauth_state(db, state_claims)
 
     user, tokens, is_new = await exchange_github_code(db, code)
+    await activity_service.record_for_all_workspaces(
+        db, user, "auth.signed_up" if is_new else "auth.signed_in", {"method": "github"},
+    )
     return AuthResponse(
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name, avatar_url=user.avatar_url),
         tokens=tokens,
@@ -151,4 +158,5 @@ async def logout(session: CurrentSession, db: DBDep):
 async def logout_everywhere(current_user: CurrentUser, db: DBDep):
     """Sign out every session of this account, on every device, this one included."""
     await session_service.revoke_all_sessions(db, current_user)
+    await activity_service.record_for_all_workspaces(db, current_user, "auth.signed_out_everywhere")
     return Response(status_code=204)

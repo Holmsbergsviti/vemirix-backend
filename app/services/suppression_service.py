@@ -22,11 +22,13 @@ from app.ai.risk_score import compute_risk_score
 from app.core.errors import NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.db.base import new_uuid
+from app.models.api_key import ApiKey
 from app.models.finding import Finding
 from app.models.finding_suppression import FindingSuppression
 from app.models.repo import Repo
 from app.models.scan_job import ScanJob, ScanStatus
 from app.models.user import User
+from app.services import activity_service
 from app.services.repo_service import get_repo
 from app.services.scan_service import get_scan_job
 
@@ -83,7 +85,7 @@ def _who(user: User, via: str | None) -> str:
 
 async def suppress(
     db: AsyncSession, scan_id: str, finding_id: str, user: User, kind: str, reason: str | None,
-    via: str | None = None,
+    via: str | None = None, api_key: ApiKey | None = None,
 ) -> tuple[ScanJob, Finding]:
     """`via` names what acted for `user`, e.g. an API key, in the shown reason."""
     if kind not in KINDS:
@@ -109,11 +111,16 @@ async def suppress(
     finding.suppressed = True
     finding.suppressed_reason = _reason_text(kind, _who(user, via), reason)
     await rescore(db, job)
+    activity_service.record_finding(
+        db, job, finding, "finding.dismissed", user=user, key=api_key, details={"kind": kind},
+    )
     logger.info("Finding dismissed", scan_id=job.id, finding_id=finding.id, kind=kind, by=user.id, via=via)
     return job, finding
 
 
-async def restore(db: AsyncSession, scan_id: str, finding_id: str, user: User) -> tuple[ScanJob, Finding]:
+async def restore(
+    db: AsyncSession, scan_id: str, finding_id: str, user: User, api_key: ApiKey | None = None,
+) -> tuple[ScanJob, Finding]:
     """Count a dismissed finding again (including one the AI triage agent dismissed)."""
     job, finding = await _finding(db, scan_id, finding_id, user.id)
     record = await db.scalar(
@@ -128,6 +135,7 @@ async def restore(db: AsyncSession, scan_id: str, finding_id: str, user: User) -
     finding.suppressed = False
     finding.suppressed_reason = None
     await rescore(db, job)
+    activity_service.record_finding(db, job, finding, "finding.restored", user=user, key=api_key)
     logger.info("Finding restored", scan_id=job.id, finding_id=finding.id, by=user.id)
     return job, finding
 
@@ -156,6 +164,10 @@ async def remove(
     )
     if not record:
         raise NotFoundError("Dismissal not found.")
+    await activity_service.record_by_id(
+        db, repo.workspace_id, "finding.restored", user_id, target_type="finding",
+        target_name=record.title, details={"repo": repo.full_name, "file": record.file_path},
+    )
     await db.delete(record)
 
 

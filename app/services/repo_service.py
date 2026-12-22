@@ -411,7 +411,7 @@ async def run_due_scans(db: AsyncSession, now: datetime | None = None) -> int:
         try:
             if not user_id:
                 raise ForbiddenError("No member to run the scan as.")
-            await create_scan_job(db, repo_id, user_id, mode="standard")
+            await create_scan_job(db, repo_id, user_id, mode="standard", scheduled=True)
             started += 1
         except ForbiddenError:
             await db.rollback()

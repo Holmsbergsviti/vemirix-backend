@@ -41,6 +41,7 @@ def new_uuid() -> str:
 # Import all models here so Alembic autogenerate picks them up.
 # Keep this at the bottom to avoid circular imports.
 from app.models import (  # noqa: F401, E402
+    activity_event,
     ai_usage,
     api_key,
     finding,

@@ -392,7 +392,7 @@ async def list_scans(
 async def cancel_scan(db: AsyncSession, p: AgentPrincipal, scan_id: str) -> AgentScan:
     p.require(ApiKeyScope.SCAN)
     await _load_scan(db, p, scan_id)
-    job = await scan_service.cancel_scan(db, scan_id, p.user.id)
+    job = await scan_service.cancel_scan(db, scan_id, p.user.id, key=p.key)
     return scan_out(job)
 
 
@@ -472,6 +472,7 @@ async def dismiss_finding(
     f = await _load_finding(db, p, finding_id)
     job, finding = await suppression_service.suppress(
         db, f.scan_job_id, f.id, p.user, kind, reason[:2000], via=f"API key '{p.key.name}'",
+        api_key=p.key,
     )
     return AgentFindingChange(finding=finding_detail_out(finding), scan=scan_out(job))
 
@@ -480,7 +481,7 @@ async def restore_finding(db: AsyncSession, p: AgentPrincipal, finding_id: str) 
     """Count a dismissed finding again, whoever dismissed it (a person, AI triage, a key)."""
     p.require(ApiKeyScope.TRIAGE)
     f = await _load_finding(db, p, finding_id)
-    job, finding = await suppression_service.restore(db, f.scan_job_id, f.id, p.user)
+    job, finding = await suppression_service.restore(db, f.scan_job_id, f.id, p.user, api_key=p.key)
     return AgentFindingChange(finding=finding_detail_out(finding), scan=scan_out(job))
 
 
