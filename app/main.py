@@ -57,6 +57,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         docs_url="/docs" if not settings.is_production else None,
         redoc_url="/redoc" if not settings.is_production else None,
+        # The schema lists every route; production does not publish it.
+        openapi_url="/openapi.json" if not settings.is_production else None,
     )
 
     # CORS

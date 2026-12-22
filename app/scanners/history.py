@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.core.logging import get_logger
-from app.scanners.base import SPECIFICITY_ENTROPY, IgnoreRules, RawFinding, ScannerBase
+from app.scanners.base import SPECIFICITY_ENTROPY, IgnoreRules, RawFinding, ScannerBase, tool_env
 from app.scanners.python.secrets import SecretsScanner, live_digests, should_scan_path
 
 logger = get_logger(__name__)
@@ -128,7 +128,7 @@ class GitHistorySecretsScanner(ScannerBase):
             "HEAD",
         ]
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=tool_env(),
             text=True, encoding="utf-8", errors="replace",
         )
         deadline = time.monotonic() + self.timeout_seconds

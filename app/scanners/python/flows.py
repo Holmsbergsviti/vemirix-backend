@@ -44,7 +44,7 @@ from app.scanners.base import RawFinding
 _REQUEST_ATTRS = {
     # Flask / Werkzeug
     "args", "form", "values", "json", "data", "files", "headers", "cookies",
-    "get_json", "get_data", "view_args", "stream",
+    "get_json", "get_data", "view_args", "stream", "url", "full_path", "query_string",
     # Starlette / FastAPI
     "query_params", "path_params", "body",
     # Django
@@ -115,9 +115,31 @@ _JWT_FIX = (
 )
 
 
+# Template engines that compile their first argument as template source.
+# A template is code: `{{ config.__class__.__init__.__globals__['os'] }}` runs
+# commands in Jinja, Mako and Django alike. `string.Template` is not here:
+# it only substitutes `$names` and cannot run code.
+_TEMPLATE_MODULES = ("jinja2", "mako.template", "mako", "django.template", "flask")
+_TEMPLATE_CALLS = {"render_template_string", "Template", "from_string"}
+_TEMPLATE_FIX = (
+    "Keep template source fixed: put the template in a file or a constant and pass "
+    "values in as variables (`render_template_string(PAGE, message=text)`, then "
+    "`{{ message }}` in the template). Never format a value into the template text."
+)
+
+# Names that hold a framework's signing key: Flask/Django `SECRET_KEY`,
+# `app.secret_key`, Flask-JWT's `JWT_SECRET_KEY`, `SECRET_KEY_HMAC`...
+_SIGNING_KEY_NAME = re.compile(r"(?i)^(?:secret_key|jwt_secret(?:_key)?|secret_key_\w+|session_secret|signing_key)$")
+# A key this short is guessable whatever it says. Longer literal keys are the
+# secrets scanner's (they are leaked, not guessed).
+_GUESSABLE_KEY_MAX = 15
+# A function whose name says it verifies, authenticates or loads the caller.
+_AUTH_FUNCTION = re.compile(r"(?i)verif|valid|auth|login|current_user|get_user|identity|require|check_token|decode_token")
+
+
 @dataclass
 class Hit:
-    kind: str          # ssrf | path_traversal | jwt_unverified | sql | idor | log_secret | upload
+    kind: str          # ssrf | path_traversal | jwt_unverified | sql | idor | log_secret | upload | ssti | ssti_built | weak_key
     line: int
     direct: bool       # the request input is in the call itself
 
@@ -462,6 +484,162 @@ def _helper_hits(call: ast.Call, summary: _Summary, taint: _Taint) -> list[Hit]:
     return out
 
 
+def _template_names(tree: ast.Module) -> set[str]:
+    """Local names bound to a template engine's compile call by the imports."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] in {
+            m.split(".")[0] for m in _TEMPLATE_MODULES
+        }:
+            for alias in node.names:
+                if alias.name in _TEMPLATE_CALLS:
+                    names.add(alias.asname or alias.name)
+    return names
+
+
+def _template_call(call: ast.Call, imported: set[str]) -> bool:
+    name = _dotted(call.func)
+    last = name.rsplit(".", 1)[-1]
+    if not name and isinstance(call.func, ast.Attribute):
+        last = call.func.attr        # `Environment().from_string(x)`
+    if last == "render_template_string":
+        return True
+    if name in imported or name in ("jinja2.Template", "mako.template.Template", "django.template.Template"):
+        return True
+    return last == "from_string" and isinstance(call.func, ast.Attribute) and bool(call.args)
+
+
+def _template_arg(call: ast.Call) -> ast.AST | None:
+    if call.args:
+        return call.args[0]
+    for kw in call.keywords:
+        if kw.arg in ("source", "text", "template_string", "template_code"):
+            return kw.value
+    return None
+
+
+def _is_literal(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) or (
+        isinstance(node, ast.Tuple | ast.List) and all(isinstance(e, ast.Constant) for e in node.elts)
+    )
+
+
+def _formatted_string(node: ast.AST | None, built: set[str]) -> bool:
+    """A string assembled at runtime with a non-constant piece: `'..%s' % x`, f'{x}', `.format(x)`, `'a' + x`."""
+    if node is None:
+        return False
+    if isinstance(node, ast.Name):
+        return node.id in built
+    if isinstance(node, ast.JoinedStr):
+        return any(isinstance(v, ast.FormattedValue) and not _is_literal(v.value) for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        return isinstance(node.left, ast.Constant) and isinstance(node.left.value, str) and not _is_literal(node.right)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        sides = (node.left, node.right)
+        texty = any(isinstance(x, ast.Constant) and isinstance(x.value, str) or _formatted_string(x, built) for x in sides)
+        return texty and any(not _is_literal(x) for x in sides)
+    if (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format"
+        and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str)
+    ):
+        return any(not _is_literal(a) for a in (*node.args, *(k.value for k in node.keywords)))
+    return False
+
+
+def _template_hits(tree: ast.Module) -> list[Hit]:
+    """
+    Template source built at runtime (server-side template injection).
+
+    Request input in the template text is reported as such; template text
+    formatted from any other runtime value (an exception message, a database
+    field) is reported too, at a lower severity, because whoever controls that
+    value controls the template.
+    """
+    imported = _template_names(tree)
+    hits: list[Hit] = []
+    scopes = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+    for fn in scopes:
+        taint = _Taint(_route_params(fn))
+        built: set[str] = set()
+        nested = {id(n) for d in ast.walk(fn) if d is not fn and isinstance(d, ast.FunctionDef | ast.AsyncFunctionDef)
+                  for n in ast.walk(d)}
+        nodes = sorted(
+            (n for n in ast.walk(fn) if n is not fn and id(n) not in nested),
+            key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)),
+        )
+        for node in nodes:
+            if isinstance(node, ast.Assign):
+                is_built = _formatted_string(node.value, built)
+                is_tainted = taint.of(node.value)[0]
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        (built.add if is_built else built.discard)(t.id)
+                        if is_tainted:
+                            taint.bind(t)
+                        else:
+                            taint.names.discard(t.id)
+            elif isinstance(node, ast.Call) and _template_call(node, imported):
+                arg = _template_arg(node)
+                if arg is None or _is_literal(arg):
+                    continue
+                tainted, direct = taint.of(arg)
+                if tainted:
+                    hits.append(Hit("ssti", node.lineno, direct))
+                elif _formatted_string(arg, built):
+                    hits.append(Hit("ssti_built", node.lineno, False))
+    return hits
+
+
+def _signing_key_target(target: ast.AST) -> bool:
+    """`SECRET_KEY`, `app.secret_key`, `app.config['SECRET_KEY']`."""
+    if isinstance(target, ast.Name):
+        return bool(_SIGNING_KEY_NAME.match(target.id))
+    if isinstance(target, ast.Attribute):
+        return bool(_SIGNING_KEY_NAME.match(target.attr))
+    if isinstance(target, ast.Subscript):
+        key = target.slice
+        return isinstance(key, ast.Constant) and isinstance(key.value, str) and bool(_SIGNING_KEY_NAME.match(key.value))
+    return False
+
+
+# Flask's documented pattern: a throwaway default, then the real key loaded
+# from instance config or the environment, which overrides it.
+_CONFIG_OVERRIDE = {"from_pyfile", "from_envvar", "from_prefixed_env", "from_file"}
+
+
+def _weak_key_hits(tree: ast.Module) -> list[Hit]:
+    """A signing key set to a short literal ('secret', 'dev', 'random'): anyone can forge sessions or tokens."""
+    hits: list[Hit] = []
+    if any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _CONFIG_OVERRIDE
+        for n in ast.walk(tree)
+    ):
+        return hits
+
+    def guessable(value: ast.AST | None) -> bool:
+        return (
+            isinstance(value, ast.Constant) and isinstance(value.value, str | bytes)
+            and 0 < len(value.value) <= _GUESSABLE_KEY_MAX
+        )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and guessable(node.value):
+            if any(_signing_key_target(t) for t in node.targets):
+                hits.append(Hit("weak_key", node.lineno, True))
+        elif isinstance(node, ast.AnnAssign) and guessable(node.value) and _signing_key_target(node.target):
+            hits.append(Hit("weak_key", node.lineno, True))
+        elif isinstance(node, ast.Call):
+            # `app.config.update(SECRET_KEY='dev')`, `Flask(...).config.from_mapping(SECRET_KEY='dev')`, dict(SECRET_KEY=...)
+            for kw in node.keywords:
+                if kw.arg and _SIGNING_KEY_NAME.match(kw.arg) and guessable(kw.value):
+                    hits.append(Hit("weak_key", kw.value.lineno, True))
+        elif isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values, strict=False):
+                if isinstance(k, ast.Constant) and isinstance(k.value, str) and _SIGNING_KEY_NAME.match(k.value) and guessable(v):
+                    hits.append(Hit("weak_key", v.lineno, True))
+    return hits
+
+
 def _scan_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     seed: set[str] | None = None,
@@ -784,10 +962,20 @@ def scan_source(text: str) -> list[Hit]:
         return []
     summaries = _summaries(tree)
     hits: list[Hit] = []
+    # Unverified decodes inside a function whose name says it verifies or
+    # authenticates: `def insecure_verify(token): jwt.decode(token, verify=False)`
+    # is the check itself, not a peek before a real one.
+    claimed: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             hits.extend(_scan_function(node, summaries=summaries))
+            if _AUTH_FUNCTION.search(node.name):
+                claimed.update(
+                    sub.lineno for sub in ast.walk(node) if isinstance(sub, ast.Call) and _jwt_unverified(sub)
+                )
     hits.extend(_idor_hits(tree))
+    hits.extend(_template_hits(tree))
+    hits.extend(_weak_key_hits(tree))
     hits.extend(_logged_secret_hits(tree))
     hits.extend(_upload_hits(tree, text))
     # A module that verifies tokens somewhere uses unverified decodes to peek
@@ -802,7 +990,12 @@ def scan_source(text: str) -> list[Hit]:
             if isinstance(sub, ast.Call) and _jwt_unverified(sub):
                 hits.append(Hit("jwt_unverified", sub.lineno, True))
     if verifies:
-        hits = [h for h in hits if h.kind != "jwt_unverified"]
+        hits = [h for h in hits if h.kind != "jwt_unverified" or h.line in claimed]
+    # The per-function pass reports a function's first unverified decode; a
+    # claimed one elsewhere in it is the same issue.
+    if claimed:
+        hits.extend(Hit("jwt_unverified", line, True) for line in claimed
+                    if not any(h.kind == "jwt_unverified" and h.line == line for h in hits))
     # A helper's sink is reached from every route that calls it: report it once.
     unique: dict[tuple[str, int], Hit] = {}
     for h in hits:
@@ -860,6 +1053,28 @@ _RULES = {
         "secure_filename() removes `../`, not the extension.", (
             "Accept only the extensions the feature needs (an ALLOWED_EXTENSIONS set), "
             "store under a generated name, and serve uploads with `as_attachment=True`."
+        ),
+    ),
+    "ssti": (
+        "VX-PY-SSTI", "Template injection: request input in the template source", "critical", 1336,
+        "The template engine compiles text that contains request input. Template "
+        "syntax is code: `{{ config.__class__.__init__.__globals__['os'].popen('id').read() }}` "
+        "runs commands on the server.", _TEMPLATE_FIX,
+    ),
+    "ssti_built": (
+        "VX-PY-SSTI", "Template source built from a runtime value", "high", 1336,
+        "The template text is formatted from a value at runtime and then compiled. "
+        "If any part of that value can be influenced from outside (an error message "
+        "that echoes input, a stored field), its `{{ ... }}` runs as template code "
+        "on the server.", _TEMPLATE_FIX,
+    ),
+    "weak_key": (
+        "VX-PY-WEAK-KEY", "Signing key is a short, guessable literal", "high", 1391,
+        "Session cookies and tokens are signed with this key. A value this short is "
+        "found by guessing or a wordlist in seconds (flask-unsign does it offline), "
+        "and then anyone can sign a session or token as any user.", (
+            "Load the key from the environment or a secret store and make it long and "
+            "random: `secrets.token_hex(32)`. Rotate it, since the old value is in git history."
         ),
     ),
     "jwt_unverified": (

@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import subprocess
 
-from app.scanners.base import RawFinding, ScannerBase
+from app.scanners.base import RawFinding, ScannerBase, tool_env
 from app.scanners.polyglot import SUPPORTED_LANGUAGES, PolyglotSASTScanner
 from app.scanners.polyglot.fallbacks import SecretFallbackScanner
 from app.scanners.python.flows import findings_for_file
@@ -277,6 +277,7 @@ class SASTScanner(ScannerBase):
                 capture_output=True,
                 text=True,
                 timeout=120,
+                env=tool_env(),
             )
             raw = result.stdout
         except (subprocess.TimeoutExpired, FileNotFoundError):

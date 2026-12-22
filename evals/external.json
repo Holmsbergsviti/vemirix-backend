@@ -1,0 +1,62 @@
+{
+  "about": "Public, deliberately vulnerable apps that are NOT in evals/corpus and were never used to write rules before they were labelled (blind test, 21.12.2026). Run with: python -m evals.external. Needs network (git clone); not part of the CI gate.",
+  "repos": [
+    {
+      "name": "Vulnerable-Flask-App",
+      "url": "https://github.com/we45/Vulnerable-Flask-App",
+      "commit": "b6a4f97afd466e83e1f60781494252dec1c37039",
+      "issues": [
+        {"file": "app/app.py", "line": 26, "match": "VX-PY-WEAK-KEY"},
+        {"file": "app/app.py", "line": 27, "match": "VX-PY-WEAK-KEY"},
+        {"file": "app/app.py", "line": 28, "match": "Framework secret key"},
+        {"file": "app/app.py", "line": 97, "match": "VX-PY-JWT"},
+        {"file": "app/app.py", "line": 114, "match": "VX-PY-SSTI"},
+        {"file": "app/app.py", "line": 141, "match": "B324"},
+        {"file": "app/app.py", "line": 261, "match": "B608"},
+        {"file": "app/app.py", "line": 281, "match": "VX-PY-SSTI"},
+        {"file": "app/app.py", "line": 300, "match": "VX-PY-UPLOAD"},
+        {"file": "app/app.py", "line": 329, "match": "yaml_load"}
+      ],
+      "clean": []
+    },
+    {
+      "name": "VAmPI",
+      "url": "https://github.com/erev0s/VAmPI",
+      "commit": "9d79f9dc3cdab2ed27028d52586bf2368cff3aa6",
+      "issues": [
+        {"file": "config.py", "line": 13, "match": "VX-PY-WEAK-KEY"},
+        {"file": "models/user_model.py", "line": 72, "match": "B608"}
+      ],
+      "not_covered": "Object-level authorization (any user reads any book) and mass assignment of `admin` on sign-up. These are API logic flaws with no local code pattern; static rules do not find them today.",
+      "clean": []
+    },
+    {
+      "name": "DVWA",
+      "url": "https://github.com/digininja/DVWA",
+      "commit": "5c41a21910ff71d9aabfa356193c2fb9af035661",
+      "issues": [
+        {"file": "vulnerabilities/exec/source/low.php", "line": 10, "match": "VX-PHP-CMD"},
+        {"file": "vulnerabilities/exec/source/medium.php", "line": 19, "match": "VX-PHP-CMD"},
+        {"file": "vulnerabilities/exec/source/high.php", "line": 26, "match": "VX-PHP-CMD"},
+        {"file": "vulnerabilities/sqli/source/low.php", "line": 10, "match": "SQL"},
+        {"file": "vulnerabilities/sqli/source/medium.php", "line": 11, "match": "SQL"}
+      ],
+      "clean": [
+        {"file": "vulnerabilities/exec/source/impossible.php", "match": "VX-PHP-CMD", "why": "input checked as four numeric octets before use"}
+      ]
+    },
+    {
+      "name": "dvws-node",
+      "url": "https://github.com/snoopysecurity/dvws-node",
+      "commit": "4221c04f132960a0ccca4bf5aa5f3a9f53172778",
+      "issues": [
+        {"file": "src/controllers/files.js", "line": 11, "match": "VX-JS-JWT-NONE"},
+        {"file": "src/controllers/files.js", "line": 93, "match": "VX-JS-PATH"},
+        {"file": "src/controllers/notes.js", "line": 69, "match": "VX-JS-CMD"},
+        {"file": "src/controllers/passphrase.js", "line": 44, "match": "SQL"},
+        {"file": "src/middleware/auth.js", "line": 13, "match": "VX-JS-SSRF"}
+      ],
+      "clean": []
+    }
+  ]
+}

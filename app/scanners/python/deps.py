@@ -115,8 +115,13 @@ def _severity_for(vuln: dict) -> tuple[str, float | None, str, str]:
 
 # ── OSV ────────────────────────────────────────────────────────────────────
 
-def _query_osv(package: str, version: str, ecosystem: str = "PyPI") -> list[dict]:
-    """Synchronous OSV query for a single package version in one ecosystem."""
+def _query_osv(package: str, version: str, ecosystem: str = "PyPI") -> list[dict] | None:
+    """
+    Synchronous OSV query for a single package version in one ecosystem.
+
+    None when OSV could not be asked (network, 5xx): the caller reports that,
+    because "no advisories" and "never checked" must not look the same.
+    """
     try:
         resp = httpx.post(
             _OSV_API,
@@ -126,7 +131,7 @@ def _query_osv(package: str, version: str, ecosystem: str = "PyPI") -> list[dict
         resp.raise_for_status()
         return resp.json().get("vulns", [])
     except Exception:
-        return []
+        return None
 
 
 def _fix_versions(vuln: dict) -> list[str]:
@@ -297,8 +302,12 @@ class DepsScanner(ScannerBase):
         npm = build_npm_context(self.repo_path, self.npm_tree, self.npm_manifests)
 
         vulnerable: list[_Vulnerable] = []
+        unchecked: list[Package] = []
         for pkg in packages:
             vulns = _query_osv(pkg.name, pkg.version, pkg.ecosystem)
+            if vulns is None:
+                unchecked.append(pkg)
+                continue
             if not vulns:
                 continue
             placement = self._place(pkg, npm)
@@ -308,7 +317,31 @@ class DepsScanner(ScannerBase):
         findings.extend(self._end_of_life(packages, vulnerable, npm, sources))
         findings.extend(self._package_finding(v, sources) for v in vulnerable)
         findings.extend(self._unresolved(unresolved, sources))
+        if unchecked:
+            findings.append(self._unchecked(unchecked))
         return findings
+
+    def _unchecked(self, packages: list[Package]) -> RawFinding:
+        """The vulnerability database could not be reached for some packages."""
+        names = sorted({f"{p.name}@{p.version}" for p in packages})
+        shown = ", ".join(names[:12]) + (f" and {len(names) - 12} more" if len(names) > 12 else "")
+        return RawFinding(
+            scanner=self.name,
+            severity="info",
+            category="dependencies",
+            title=f"Dependency check incomplete: {len(names)} packages could not be checked",
+            description=(
+                "The vulnerability database (OSV) did not answer for these packages, so "
+                "they were not checked for known vulnerabilities in this scan:\n\n"
+                f"{shown}.\n\n"
+                "This is reported so that a short dependency report is not read as a "
+                "clean one."
+            ),
+            file_path=None,
+            evidence=shown,
+            remediation="Nothing to fix in your code. Run the scan again later.",
+            extra={"confidence": "high"},
+        )
 
     def _place(self, pkg: Package, npm: NpmContext) -> Placement | None:
         if pkg.ecosystem == "npm":

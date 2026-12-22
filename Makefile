@@ -58,6 +58,10 @@ eval-check:
 eval-json:
 	python -m evals.run_eval --json "$(or $(OUT),eval-report.json)"
 
+# Blind check on public vulnerable apps outside the corpus (needs network; not in CI)
+eval-external:
+	python -m evals.external --check
+
 # Accept the current numbers as the new baseline. Say why in the commit.
 eval-baseline:
 	python -m evals.run_eval --update-baseline
