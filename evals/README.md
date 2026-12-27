@@ -22,11 +22,19 @@ It runs in CI in seconds.
 
 ---
 
-## Read the 100% with care
+## Headline numbers
 
-The corpus was written alongside the rules, so it is a regression guard: it
-proves a change broke nothing that used to work. It is not an accuracy figure
-for code nobody here has seen. For that, see the blind check below.
+Which number to quote depends on the question. Only the first row is a fair
+answer to "how much does Vemirix find in code it has never seen?"
+
+| What | Result | What it means |
+|---|---|---|
+| **First blind scan of 12 outside apps** (21-22.12.2026) | **52 of 93 issues found (56%)**, 5 false alarms on clean reference code | Apps written by other people, labelled before scanning, no rules changed yet. The honest accuracy figure. |
+| Same 12 apps after general rule fixes (re-run 27.12.2026) | 91 of 93 (98%), 0 false alarms | The rules were improved after seeing these apps, so this is no longer blind. Shows the fixes held, not how unseen code will score. |
+| In-house regression corpus (`evals/corpus`, CI gate) | 128 of 128, 0 false positives | Written alongside the rules, so 100% is expected by design. Proves a change broke nothing that used to work. Not an accuracy figure. |
+
+The next honest number needs a new round of outside apps that nobody here has
+looked at yet, scored before any rule is touched.
 
 ## Blind check on outside apps
 
@@ -75,7 +83,7 @@ that claims to verify, shape checks such as `is_numeric` clearing input), and
 were checked for noise on the 13 open-source repositories in
 `docs/scanning.md`. Needs network; not part of the CI gate.
 
-## Current baseline
+## Regression corpus baseline (CI gate, not an accuracy figure)
 
 Recorded 09.12.2026 against `evals/corpus` and `evals/history` (23 cases, 128
 labelled issues), secrets + SAST + git-history scanners.
@@ -83,7 +91,7 @@ labelled issues), secrets + SAST + git-history scanners.
 | Metric | Value | Reading |
 |---|---|---|
 | **Precision** | **100%** | |
-| **Recall** | **100%** | 128 of 128 real issues found. |
+| **Recall** | **100%** | 128 of 128 corpus issues found. Expected: the corpus was written with the rules. |
 | F1 | 100% | |
 | Reports per issue | 1.00 | |
 | True positives | 128 | |
